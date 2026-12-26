@@ -1,0 +1,27 @@
+{
+  "name": "llm-monitor",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "packageManager": "pnpm@12.26.0",
+  "engines": { "node": ">=22.12.0" },
+  "scripts": {
+    "db:up": "bash scripts/pg.sh start",
+    "db:down": "bash scripts/pg.sh stop",
+    "db:status": "bash scripts/pg.sh status",
+    "db:generate": "pnpm --filter web db:generate",
+    "db:migrate": "pnpm --filter web db:migrate",
+    "db:seed": "pnpm --filter web db:seed",
+    "dev": "pnpm --filter web dev",
+    "build": "pnpm --filter @llm-monitor/sdk build && pnpm --filter web build",
+    "start": "pnpm --filter web start",
+    "worker": "pnpm --filter web worker",
+    "lint": "pnpm --filter web lint",
+    "typecheck": "pnpm -r typecheck",
+    "test:unit": "pnpm --filter web test:unit",
+    "test:integration": "pnpm --filter web test:integration",
+    "test:sdk": "pnpm --filter @llm-monitor/sdk test",
+    "test:python": "cd packages/sdk-python && python3 -m unittest discover -s tests",
+    "test:e2e": "pnpm --filter web test:e2e"
+  }
+}
