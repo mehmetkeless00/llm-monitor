@@ -1,0 +1,55 @@
+import { NextResponse } from "next/server";
+import { otlpToEvents } from "@/server/domain/otlp";
+import { MAX_EVENTS } from "@/server/domain/telemetry";
+import { env } from "@/server/lib/env";
+import { AppError } from "@/server/lib/errors";
+import { readJson, route } from "@/server/lib/http";
+import { authenticateRequest, ingest } from "@/server/services/ingest";
+
+/** OTLP/HTTP trace receiver, JSON encoding. Point an exporter at `/api/v1/otlp`. */
+export const POST = route("otlp", async (request) => {
+  const context = await authenticateRequest(request);
+  if (/protobuf/i.test(request.headers.get("content-type") ?? "")) {
+    throw new AppError(
+      "unsupported_media_type",
+      "Only the JSON encoding of OTLP is supported. Set the exporter protocol to http/json.",
+    );
+  }
+  const { events, rejected: unreadable, problem } = otlpToEvents(await readBody(request));
+
+  let rejectedSpans = unreadable;
+  let errorMessage = problem;
+  for (let start = 0; start < events.length; start += MAX_EVENTS) {
+    const chunk = events.slice(start, start + MAX_EVENTS);
+    const result = await ingest(context, chunk);
+    for (const { index, issues } of result.rejected) {
+      if (chunk[index]!.type === "span") rejectedSpans++;
+      errorMessage ??= issues.map((issue) => `${issue.path}: ${issue.message}`).join(" ");
+    }
+  }
+  // Protobuf's JSON form writes 64-bit integers as strings. An empty object means full success.
+  return NextResponse.json(
+    rejectedSpans || errorMessage ? { partialSuccess: { rejectedSpans: String(rejectedSpans), errorMessage: errorMessage ?? "" } } : {},
+  );
+});
+
+/** Exporters often compress. The size limit applies to the unpacked body, which stops a zip bomb early. */
+async function readBody(request: Request): Promise<unknown> {
+  const encoding = request.headers.get("content-encoding")?.trim().toLowerCase();
+  const limit = env().INGEST_MAX_BODY_BYTES;
+  if (!encoding || encoding === "identity") return readJson(request, limit);
+  if (encoding !== "gzip") throw new AppError("unsupported_media_type", "Send the body uncompressed or with gzip.");
+  if (!request.body) throw new AppError("invalid_request", "The body is empty.");
+  const unpacked = new Request(request.url, {
+    method: "POST",
+    headers: { "content-type": request.headers.get("content-type") ?? "" },
+    body: request.body.pipeThrough(new DecompressionStream("gzip") as ReadableWritablePair<Uint8Array, Uint8Array>),
+    duplex: "half",
+  } as RequestInit);
+  try {
+    return await readJson(unpacked, limit);
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    throw new AppError("invalid_request", "The body is not valid gzip.");
+  }
+}

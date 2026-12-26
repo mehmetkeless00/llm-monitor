@@ -1,0 +1,367 @@
+import "server-only";
+import { sql, type SQL } from "drizzle-orm";
+import { z } from "zod";
+import { readableProjectIds, requireProject, type AuthContext } from "../auth/context";
+import { db } from "../db/client";
+import { runStatus, spanKind, type Json, type JsonObject } from "../db/schema";
+import type { CostSource, RunStatus, SpanKind } from "../domain/telemetry";
+import { AppError, notFound } from "../lib/errors";
+import { date, dateOrNull, likePattern, num, numOrNull, uuids } from "./sql";
+
+const optionalText = z.string().trim().max(200).optional().transform((value) => value || undefined);
+
+/** Also fits URL search parameters: numbers and dates are read from strings, empty text means no filter. */
+export const traceFilterSchema = z.object({
+  projectId: optionalText,
+  /** Environment name, so one choice works across projects. */
+  environment: optionalText,
+  status: z.enum(runStatus.enumValues).optional(),
+  /** `model`, `provider` and `kind` match traces with one span that has all of them. */
+  model: optionalText,
+  provider: optionalText,
+  kind: z.enum(spanKind.enumValues).optional(),
+  from: z.coerce.date().optional(),
+  to: z.coerce.date().optional(),
+  minLatencyMs: z.coerce.number().min(0).max(2_147_483_647).optional(),
+  minCostUsd: z.coerce.number().min(0).max(1_000_000).optional(),
+  tag: optionalText,
+  userId: optionalText,
+  sessionId: optionalText,
+  /** Part of the trace name or id. */
+  search: optionalText,
+  sort: z.enum(["time", "latency", "cost", "tokens"]).default("time"),
+  order: z.enum(["asc", "desc"]).default("desc"),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  cursor: z.string().max(1000).optional().transform((value) => value || undefined),
+});
+export type TraceFilter = z.input<typeof traceFilterSchema>;
+
+export type TraceSummary = {
+  projectId: string;
+  projectName: string;
+  id: string;
+  name: string;
+  status: RunStatus;
+  environment: string;
+  userId: string | null;
+  sessionId: string | null;
+  tags: string[];
+  startedAt: Date;
+  endedAt: Date | null;
+  latencyMs: number | null;
+  spanCount: number;
+  modelCallCount: number;
+  errorCount: number;
+  /** Model calls with tokens but no matching price: `costUsd` leaves them out. */
+  unpricedCount: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number | null;
+};
+export type TraceListItem = TraceSummary & { models: string[] };
+
+type TraceRow = {
+  project_id: string;
+  project_name: string;
+  id: string;
+  name: string;
+  status: RunStatus;
+  environment: string;
+  user_id: string | null;
+  session_id: string | null;
+  tags: string[];
+  started_at: string;
+  ended_at: string | null;
+  latency_ms: number | null;
+  span_count: number;
+  model_call_count: number;
+  error_count: number;
+  unpriced_count: number;
+  input_tokens: string;
+  output_tokens: string;
+  cost_usd: string | null;
+};
+
+const toSummary = (row: TraceRow): TraceSummary => ({
+  projectId: row.project_id,
+  projectName: row.project_name,
+  id: row.id,
+  name: row.name,
+  status: row.status,
+  environment: row.environment,
+  userId: row.user_id,
+  sessionId: row.session_id,
+  tags: row.tags,
+  startedAt: date(row.started_at),
+  endedAt: dateOrNull(row.ended_at),
+  latencyMs: row.latency_ms,
+  spanCount: row.span_count,
+  modelCallCount: row.model_call_count,
+  errorCount: row.error_count,
+  unpricedCount: row.unpriced_count,
+  inputTokens: num(row.input_tokens),
+  outputTokens: num(row.output_tokens),
+  costUsd: numOrNull(row.cost_usd),
+});
+
+const traceColumns = sql`t.project_id, t.id, t.name, t.status, t.user_id, t.session_id, t.tags, t.started_at, t.ended_at,
+  t.latency_ms, t.span_count, t.model_call_count, t.error_count, t.unpriced_count, t.input_tokens, t.output_tokens, t.cost_usd`;
+
+const cursorSchema = z.union([
+  z.strictObject({ at: z.string().regex(/^[\d :.+-]{10,40}$/), id: z.string().max(128), project: z.guid() }),
+  z.strictObject({ offset: z.number().int().min(1).max(100_000) }),
+]);
+type Cursor = z.infer<typeof cursorSchema>;
+
+const encodeCursor = (cursor: Cursor) => Buffer.from(JSON.stringify(cursor)).toString("base64url");
+function decodeCursor(value: string): Cursor {
+  try {
+    return cursorSchema.parse(JSON.parse(Buffer.from(value, "base64url").toString()));
+  } catch {
+    throw new AppError("invalid_request", "This page link is not valid. Start again from the first page.");
+  }
+}
+
+const SORT_COLUMNS = { latency: sql`t.latency_ms`, cost: sql`t.cost_usd`, tokens: sql`(t.input_tokens + t.output_tokens)` };
+
+/**
+ * One page of traces. By time, pages continue from the last row (keyset), so new
+ * traces do not shift them. Other sorts use an offset; the cursor hides the difference.
+ */
+export async function listTraces(ctx: AuthContext, filter: TraceFilter = {}): Promise<{ traces: TraceListItem[]; nextCursor: string | null }> {
+  const f = traceFilterSchema.parse(filter);
+  const projectIds = await readableProjectIds(ctx, f.projectId);
+  const cursor = f.cursor ? decodeCursor(f.cursor) : null;
+  if (cursor && "offset" in cursor === (f.sort === "time")) {
+    throw new AppError("invalid_request", "This page link belongs to another sort order. Start again from the first page.");
+  }
+
+  const where: SQL[] = [];
+  if (f.environment) where.push(sql`t.environment_id in (select id from environments where project_id = any(${uuids(projectIds)}) and name = ${f.environment})`);
+  if (f.status) where.push(sql`t.status = ${f.status}`);
+  if (f.from) where.push(sql`t.started_at >= ${f.from.toISOString()}::timestamptz`);
+  if (f.to) where.push(sql`t.started_at < ${f.to.toISOString()}::timestamptz`);
+  if (f.minLatencyMs !== undefined) where.push(sql`t.latency_ms >= ${f.minLatencyMs}::numeric`);
+  if (f.minCostUsd !== undefined) where.push(sql`t.cost_usd >= ${f.minCostUsd}::numeric`);
+  if (f.tag) where.push(sql`t.tags @> array[${f.tag}]::text[]`);
+  if (f.userId) where.push(sql`t.user_id = ${f.userId}`);
+  if (f.sessionId) where.push(sql`t.session_id = ${f.sessionId}`);
+  // The expression of traces_search_idx.
+  if (f.search) where.push(sql`(t.name || ' ' || t.id) ilike ${likePattern(f.search)}`);
+  if (f.model || f.provider || f.kind) {
+    where.push(sql`exists (select 1 from spans s where s.project_id = t.project_id and s.trace_id = t.id
+      ${f.model ? sql`and s.model = ${f.model}` : sql``}
+      ${f.provider ? sql`and lower(s.provider) = lower(${f.provider})` : sql``}
+      ${f.kind ? sql`and s.kind = ${f.kind}` : sql``})`);
+  }
+  const conditions = where.length ? sql`and ${sql.join(where, sql` and `)}` : sql``;
+
+  let page: SQL;
+  if (f.sort === "time") {
+    const [direction, compare] = f.order === "desc" ? [sql`desc nulls last`, sql`<`] : [sql`asc nulls first`, sql`>`];
+    const after =
+      cursor && "at" in cursor
+        ? sql`and (t.started_at, t.id, t.project_id) ${compare} (${cursor.at}::timestamptz, ${cursor.id}, ${cursor.project}::uuid)`
+        : sql``;
+    // Each project reads its own piece of traces_project_started_idx and stops at the limit.
+    page = sql`select t.* from unnest(${uuids(projectIds)}) as p(id)
+      cross join lateral (
+        select ${traceColumns}, t.environment_id from traces t where t.project_id = p.id ${conditions} ${after}
+        order by t.started_at ${direction}, t.id ${direction} limit ${f.limit + 1}) t
+      order by t.started_at ${direction}, t.id ${direction}, t.project_id ${direction} limit ${f.limit + 1}`;
+  } else {
+    const direction = f.order === "desc" ? sql`desc nulls last` : sql`asc nulls last`;
+    page = sql`select ${traceColumns}, t.environment_id from traces t where t.project_id = any(${uuids(projectIds)}) ${conditions}
+      order by ${SORT_COLUMNS[f.sort]} ${direction}, t.started_at desc, t.id, t.project_id
+      limit ${f.limit + 1} offset ${cursor && "offset" in cursor ? cursor.offset : 0}`;
+  }
+  const { rows } = await db().execute<TraceRow & { models: string[] }>(sql`
+    with page as (select *, row_number() over () as position from (${page}) x)
+    select ${traceColumns}, p.name as project_name, e.name as environment,
+      array(select distinct s.model from spans s where s.project_id = t.project_id and s.trace_id = t.id
+        and s.kind in ('llm', 'embedding') and s.model is not null order by s.model limit 5) as models
+    from page t join projects p on p.id = t.project_id join environments e on e.id = t.environment_id
+    order by t.position`);
+
+  const shown = rows.slice(0, f.limit);
+  const last = shown.at(-1);
+  let nextCursor: string | null = null;
+  if (last && rows.length > f.limit) {
+    const offset = (cursor && "offset" in cursor ? cursor.offset : 0) + f.limit;
+    if (f.sort === "time") nextCursor = encodeCursor({ at: last.started_at, id: last.id, project: last.project_id });
+    else if (offset <= 10_000) nextCursor = encodeCursor({ offset });
+  }
+  return { traces: shown.map((row) => ({ ...toSummary(row), models: row.models })), nextCursor };
+}
+
+export type PromptVersionLabel = { id: string; promptId: string; promptName: string; version: number };
+
+export type SpanDetail = {
+  id: string;
+  parentSpanId: string | null;
+  kind: SpanKind;
+  name: string;
+  status: RunStatus;
+  provider: string | null;
+  model: string | null;
+  startedAt: Date;
+  endedAt: Date | null;
+  latencyMs: number | null;
+  ttftMs: number | null;
+  inputTokens: number | null;
+  cachedInputTokens: number | null;
+  outputTokens: number | null;
+  costUsd: number | null;
+  costSource: CostSource | null;
+  errorType: string | null;
+  errorMessage: string | null;
+  metadata: JsonObject;
+  promptVersion: PromptVersionLabel | null;
+  /**
+   * `stored`: `input` and `output` are filled as far as they were sent.
+   * `none`: nothing was sent, or the project does not keep payloads.
+   * `omitted`: left out because the trace is large; load it with `getSpanPayload`.
+   */
+  payload: "stored" | "none" | "omitted";
+  input: Json;
+  output: Json;
+  redactions: number;
+};
+
+export type TraceDetail = {
+  trace: TraceSummary & { metadata: JsonObject; createdAt: Date; updatedAt: Date };
+  /** Ordered by start. Pass to `buildSpanTree` from `server/domain/span-tree`. */
+  spans: SpanDetail[];
+  /** The trace has more spans than are returned. `trace.spanCount` is the full number. */
+  spansTruncated: boolean;
+};
+
+const MAX_SPANS = 1_000;
+const MAX_PAYLOAD_TOTAL = 4 * 1024 * 1024;
+
+type SpanRow = {
+  id: string;
+  parent_span_id: string | null;
+  kind: SpanKind;
+  name: string;
+  status: RunStatus;
+  provider: string | null;
+  model: string | null;
+  started_at: string;
+  ended_at: string | null;
+  latency_ms: number | null;
+  ttft_ms: number | null;
+  input_tokens: number | null;
+  cached_input_tokens: number | null;
+  output_tokens: number | null;
+  cost_usd: string | null;
+  cost_source: CostSource | null;
+  error_type: string | null;
+  error_message: string | null;
+  metadata: JsonObject;
+  prompt_version_id: string | null;
+  prompt_id: string | null;
+  prompt_name: string | null;
+  prompt_version: number | null;
+  payload: SpanDetail["payload"];
+  input: Json;
+  output: Json;
+  redactions: number;
+};
+
+export async function getTrace(ctx: AuthContext, projectId: string, traceId: string): Promise<TraceDetail> {
+  const project = await requireProject(ctx, projectId, "read");
+  const [found, spans] = await Promise.all([
+    db().execute<TraceRow & { metadata: JsonObject; created_at: string; updated_at: string }>(sql`
+      select ${traceColumns}, t.metadata, t.created_at, t.updated_at, ${project.name}::text as project_name, e.name as environment
+      from traces t join environments e on e.id = t.environment_id
+      where t.project_id = ${project.id} and t.id = ${traceId}`),
+    // Sizes are read without the content, so a large trace never loads more than the total allowed.
+    db().execute<SpanRow>(sql`
+      with sized as (
+        select s.*, y.span_id is not null as has_payload, coalesce(y.redactions, 0) as redactions,
+          coalesce(sum(coalesce(pg_column_size(y.input), 0) + coalesce(pg_column_size(y.output), 0))
+            over (order by s.started_at, s.id), 0) <= ${MAX_PAYLOAD_TOTAL} as fits
+        from spans s left join span_payloads y on y.project_id = s.project_id and y.span_id = s.id
+        where s.project_id = ${project.id} and s.trace_id = ${traceId}
+        order by s.started_at, s.id limit ${MAX_SPANS + 1})
+      select s.id, s.parent_span_id, s.kind, s.name, s.status, s.provider, s.model, s.started_at, s.ended_at, s.latency_ms,
+        s.ttft_ms, s.input_tokens, s.cached_input_tokens, s.output_tokens, s.cost_usd, s.cost_source, s.error_type,
+        s.error_message, s.metadata, v.id as prompt_version_id, p.id as prompt_id, p.name as prompt_name,
+        v.version as prompt_version, y.input, y.output, s.redactions,
+        case when not s.has_payload then 'none' when s.fits then 'stored' else 'omitted' end as payload
+      from sized s
+      left join span_payloads y on s.fits and y.project_id = s.project_id and y.span_id = s.id
+      left join prompt_versions v on v.id = s.prompt_version_id
+      left join prompts p on p.id = v.prompt_id
+      order by s.started_at, s.id`),
+  ]);
+  const row = found.rows[0];
+  if (!row) throw notFound("Trace");
+  return {
+    trace: { ...toSummary(row), metadata: row.metadata, createdAt: date(row.created_at), updatedAt: date(row.updated_at) },
+    spans: spans.rows.slice(0, MAX_SPANS).map(toSpan),
+    spansTruncated: spans.rows.length > MAX_SPANS,
+  };
+}
+
+const toSpan = (row: SpanRow): SpanDetail => ({
+  id: row.id,
+  parentSpanId: row.parent_span_id,
+  kind: row.kind,
+  name: row.name,
+  status: row.status,
+  provider: row.provider,
+  model: row.model,
+  startedAt: date(row.started_at),
+  endedAt: dateOrNull(row.ended_at),
+  latencyMs: row.latency_ms,
+  ttftMs: row.ttft_ms,
+  inputTokens: row.input_tokens,
+  cachedInputTokens: row.cached_input_tokens,
+  outputTokens: row.output_tokens,
+  costUsd: numOrNull(row.cost_usd),
+  costSource: row.cost_source,
+  errorType: row.error_type,
+  errorMessage: row.error_message,
+  metadata: row.metadata,
+  promptVersion: row.prompt_version_id
+    ? { id: row.prompt_version_id, promptId: row.prompt_id!, promptName: row.prompt_name!, version: row.prompt_version! }
+    : null,
+  payload: row.payload,
+  input: row.input,
+  output: row.output,
+  redactions: row.redactions,
+});
+
+/** For a span whose payload `getTrace` left out. */
+export async function getSpanPayload(
+  ctx: AuthContext,
+  projectId: string,
+  spanId: string,
+): Promise<{ input: Json; output: Json; redactions: number }> {
+  const project = await requireProject(ctx, projectId, "read");
+  const { rows } = await db().execute<{ input: Json; output: Json; redactions: number }>(sql`
+    select input, output, redactions from span_payloads where project_id = ${project.id} and span_id = ${spanId}`);
+  if (!rows[0]) throw notFound("Payload");
+  return rows[0];
+}
+
+export type TraceFilterOptions = { models: string[]; providers: string[]; environments: string[]; tags: string[] };
+
+/** Choices for the filter menus: models and providers of the last 90 days, tags of the latest traces. */
+export async function traceFilterOptions(ctx: AuthContext, projectId?: string): Promise<TraceFilterOptions> {
+  const ids = uuids(await readableProjectIds(ctx, projectId));
+  const { rows } = await db().execute<TraceFilterOptions>(sql`
+    with used as (
+      select distinct provider, model from spans
+      where project_id = any(${ids}) and kind in ('llm', 'embedding') and started_at >= now() - interval '90 days')
+    select
+      array(select distinct model from used where model is not null order by model limit 200) as models,
+      array(select distinct lower(provider) as provider from used where provider is not null order by provider limit 100) as providers,
+      array(select distinct name from environments where project_id = any(${ids}) order by name limit 200) as environments,
+      array(select distinct tag from unnest(${ids}) as p(id)
+        cross join lateral (select tags from traces where project_id = p.id order by started_at desc nulls last limit 2000) t
+        cross join unnest(t.tags) as tag order by tag limit 200) as tags`);
+  return rows[0]!;
+}

@@ -1,0 +1,10 @@
+import { NextResponse } from "next/server";
+import { env } from "@/server/lib/env";
+import { readJson, route } from "@/server/lib/http";
+import { authenticateRequest, ingest, ingestRequestSchema } from "@/server/services/ingest";
+
+export const POST = route("ingest", async (request) => {
+  const context = await authenticateRequest(request);
+  const { events } = ingestRequestSchema.parse(await readJson(request, env().INGEST_MAX_BODY_BYTES));
+  return NextResponse.json(await ingest(context, events));
+});

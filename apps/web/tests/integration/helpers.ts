@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { expect } from "vitest";
 import type { ApiKeyContext, AuthContext } from "@/server/auth/context";
 import type { Role } from "@/server/auth/permissions";
 import { db } from "@/server/db/client";
@@ -28,4 +29,10 @@ export async function addUser(orgId: string, orgName: string, role: Role): Promi
   const [user] = await db().insert(users).values({ email, name: "Test user", passwordHash: "unusable" }).returning();
   await db().insert(memberships).values({ orgId, userId: user!.id, role });
   return { userId: user!.id, userName: user!.name, userEmail: email, orgId, orgName, isDemo: false, role };
+}
+
+/** Every attempt must be refused in the same way. Waits for all, so no rejection is left unhandled. */
+export async function expectAll(error: object, attempts: Promise<unknown>[]): Promise<void> {
+  const results = await Promise.allSettled(attempts);
+  expect(results).toEqual(attempts.map(() => ({ status: "rejected", reason: expect.objectContaining(error) })));
 }
