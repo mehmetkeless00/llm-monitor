@@ -15,7 +15,7 @@ const config = [
         "error",
         {
           patterns: [
-            { group: ["@/server/*", "!@/server/actions/*"], allowTypeImports: true, message: "Components receive data as props." },
+            { regex: "^@/server/(?!actions/)", allowTypeImports: true, message: "Components receive data as props." },
           ],
         },
       ],
