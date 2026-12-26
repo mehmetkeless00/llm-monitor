@@ -4,10 +4,10 @@ import type { Scenario } from "./telemetry";
 
 export const PROJECTS: { scenario: Scenario; name: string; description: string; perDay: number; budget: number | null }[] = [
   { scenario: "rag", name: "Help center search", description: "RAG application answering questions from help-center articles.", perDay: 55, budget: 25 },
-  { scenario: "support", name: "Support chatbot", description: "Customer support assistant that sorts messages and drafts replies.", perDay: 45, budget: 12 },
+  { scenario: "support", name: "Support chatbot", description: "Customer support assistant that sorts messages and drafts replies.", perDay: 45, budget: 5 },
   { scenario: "coding", name: "Coding assistant", description: "Agent that reads files, edits code and runs tests.", perDay: 14, budget: 40 },
   { scenario: "agents", name: "Research team", description: "Multi-agent workflow: planner, researcher, fact-checker and writer.", perDay: 7, budget: null },
-  { scenario: "summaries", name: "Document summaries", description: "Batch summaries of long documents, partly on a local model.", perDay: 16, budget: 5 },
+  { scenario: "summaries", name: "Document summaries", description: "Batch summaries of long documents, partly on a local model.", perDay: 16, budget: 2 },
 ];
 
 const system = (content: string): PromptMessage => ({ role: "system", content });

@@ -76,6 +76,23 @@ Ids (`id`, `traceId`, `parentSpanId`) use letters, digits and `_ - . :` and are 
 
 Do not resend rejected events unchanged.
 
+**Rules worth knowing**
+
+- `null` is rejected everywhere except in `input` and `output`. Leave a field out instead.
+- An event for a trace that belongs to another environment is rejected, and so is a span id that already belongs to another trace.
+- Inputs and outputs are cut at 256 KB each, metadata at 32 KB per event and error messages at 8,000 characters. Cut values carry a visible marker.
+- Secrets and personal data are masked before storage. See [SECURITY.md](SECURITY.md) for what that does and does not catch.
+
+## POST /otlp/v1/traces
+
+OpenTelemetry traces over HTTP in the JSON encoding (`OTEL_EXPORTER_OTLP_PROTOCOL=http/json`), with or without gzip. Protobuf is answered with `415`. Spans that follow the `gen_ai.*` semantic conventions become model calls with tokens and cost; other spans keep their place in the trace. The answer uses the OTLP `partialSuccess` form.
+
+```
+OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://your-host/api/v1/otlp/v1/traces
+OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/json
+OTEL_EXPORTER_OTLP_TRACES_HEADERS=Authorization=Bearer%20llmm_...
+```
+
 ## GET /health
 
 No key. `200 {"status":"ok"}` when the database answers, otherwise `503`.
