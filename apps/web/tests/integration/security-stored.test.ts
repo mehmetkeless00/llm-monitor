@@ -92,3 +92,30 @@ it("the budget for reading waits, takes turns and is given back", async () => {
   await read("a", "huge", 900e6);
   await read("a", "last", 70e6);
 });
+
+it("N16: a workspace whose clients never finish reading does not block another one", async () => {
+  const web = globalThis as { llmMonitorAfter?: (work: () => void) => void };
+  const open: (() => void)[] = [];
+  const read = (owner: string, cost: number) => reserveRead(owner, cost).then(() => true, (error) => error.code);
+  web.llmMonitorAfter = (work) => void open.push(work);
+  try {
+    expect([await read("slow", 30e6), await Promise.race([read("slow", 30e6), new Promise((resolve) => setTimeout(resolve, 50, "waits"))])]).toEqual([true, "waits"]);
+    const other = await createTenant();
+    const set = await createDataset(other.ctx, other.project.id, { name: "other" });
+    await db().execute(sql`insert into dataset_items (dataset_id, position, input) select ${set.id}::uuid, n, ${dense(24_000)} from generate_series(1, 10) n`);
+    const started = performance.now();
+    expect(JSON.parse((await exportDataset(other.ctx, set.id)).json).items).toHaveLength(10);
+    expect(performance.now() - started).toBeLessThan(2_000);
+    // Two such workspaces use up everything. The next one is told so after a while.
+    expect(await read("slow too", 38e6)).toBe(true);
+    expect(await read("third", 30e6)).toBe("unavailable");
+    // Closed: the one that waited goes on, and everything is free again.
+    while (open.length) open.shift()!();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    while (open.length) open.shift()!();
+    expect(await read("third", 900e6)).toBe(true);
+  } finally {
+    delete web.llmMonitorAfter;
+    while (open.length) open.shift()!();
+  }
+}, 40_000);

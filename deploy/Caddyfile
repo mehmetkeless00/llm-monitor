@@ -5,6 +5,8 @@
 		timeouts {
 			read_header 10s
 			read_body 60s
+			# A client that reads slowly would keep its answer in the memory of the app.
+			write 2m
 		}
 	}
 }

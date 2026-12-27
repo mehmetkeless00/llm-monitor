@@ -17,14 +17,15 @@ export class FairLine<T> {
     const first = this.#waiting.entries().next().value;
     return first && { owner: first[0], entry: first[1][0]! };
   }
-  take(): { owner: string; entry: T } | undefined {
-    const next = this.peek();
-    if (!next) return undefined;
-    const mine = this.#waiting.get(next.owner)!;
-    mine.shift();
-    if (!mine.length) this.#waiting.delete(next.owner);
-    return next;
+  take(owner = this.peek()?.owner): { owner: string; entry: T } | undefined {
+    const mine = owner === undefined ? undefined : this.#waiting.get(owner);
+    if (owner === undefined || !mine) return undefined;
+    const entry = mine.shift()!;
+    if (!mine.length) this.#waiting.delete(owner);
+    return { owner, entry };
   }
+  /** The next entry of each owner, in the order of their turns. */
+  heads = (): { owner: string; entry: T }[] => [...this.#waiting].map(([owner, mine]) => ({ owner, entry: mine[0]! }));
   /** After an owner had a turn, everyone who is waiting now goes first. */
   toEnd(owner: string): void {
     const mine = this.#waiting.get(owner);
