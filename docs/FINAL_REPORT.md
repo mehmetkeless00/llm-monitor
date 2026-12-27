@@ -9,7 +9,7 @@ LLM Monitor 0.1.0, 2026-12-27.
 **Before a public deployment**, these conditions apply:
 
 1. Run the CI workflow once. The Docker image and the compose stack have never been built or started.
-2. Fill in the security contact in [SECURITY.md](SECURITY.md).
+2. Turn on "Private vulnerability reporting" on GitHub when the repository becomes public. [SECURITY.md](SECURITY.md) sends reporters there.
 3. Try it behind a real HTTPS proxy.
 4. Have someone outside the project test its security. There was a code review with attack scripts, not a penetration test.
 

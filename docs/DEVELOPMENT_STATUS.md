@@ -19,12 +19,12 @@ Version 0.1.0, 2026-12-27. The milestones are defined in [MASTER_PLAN.md](MASTER
 | 13 | UI/UX | Done |
 | 14-15 | Integration and E2E testing | Done |
 | 16 | Performance review | Query times measured, no load test |
-| 17 | Documentation | Done. The security contact is for the maintainer to fill in |
+| 17 | Documentation | Done |
 | 18 | Final audit | Done: CONDITIONAL GO, see [FINAL_REPORT.md](FINAL_REPORT.md) |
 
 ## Next
 
 1. Run the CI workflow once on GitHub. It covers the Docker image, which has never been built.
-2. Fill in the security contact in [SECURITY.md](SECURITY.md).
+2. Turn on "Private vulnerability reporting" on GitHub when the repository becomes public. [SECURITY.md](SECURITY.md) sends reporters there.
 3. Publish the SDKs, or keep telling people to install them from the repository.
 4. Decide on notifications for alerts (email or webhook). Nothing leaves the server today.
