@@ -28,6 +28,8 @@ case "${1:-}" in
 listen_addresses = '127.0.0.1'
 shared_buffers = 64MB
 max_connections = 60
+max_wal_size = 128MB
+min_wal_size = 32MB
 timezone = 'UTC'
 CONF
     fi
