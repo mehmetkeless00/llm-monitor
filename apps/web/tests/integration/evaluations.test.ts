@@ -8,7 +8,7 @@ import { GET as getDatasetRoute } from "@/app/api/v1/datasets/[id]/route";
 import { POST as submitRoute } from "@/app/api/v1/evaluations/route";
 import type { AuthContext } from "@/server/auth/context";
 import { closeDb, db } from "@/server/db/client";
-import { apiKeys, evalResults, evalRuns, modelPrices, organizations, spanPayloads, spans, traces } from "@/server/db/schema";
+import { datasetItems, apiKeys, evalResults, evalRuns, modelPrices, organizations, spanPayloads, spans, traces } from "@/server/db/schema";
 import { hashToken } from "@/server/lib/crypto";
 import {
   addItem, addItemFromSpan, createDataset, deleteDataset, deleteItem, getDataset, getDatasetForKey, importItems, listDatasets, updateDataset, updateItem,
@@ -286,6 +286,21 @@ describe("runs that call a model", () => {
     const { run: done, results } = await getRun(a.ctx, run.id);
     expect(done).toMatchObject({ status: "completed", passedItems: 2, failedItems: 1 });
     expect(results[0]!.output).toBe("before the crash");
+  });
+
+  it("gives up on a run that keeps taking its worker down", async () => {
+    const set = await dataset([{ input: "1", expected: "Paris" }]);
+    const run = await providerRun(set.id, (await prompt("{{input}}")).id);
+    await db().update(evalRuns).set({ status: "running", startedAt: new Date(), attempts: 5 }).where(eq(evalRuns.id, run.id));
+    expect(await processNextRun()).toBe(true);
+    expect(calls).toHaveLength(0);
+    expect((await getRun(a.ctx, run.id)).run).toMatchObject({ status: "failed", error: "This run was interrupted 5 times and has been stopped." });
+  });
+
+  it("reads stored text back as text", async () => {
+    const set = await dataset([{ input: "1", expected: '{"a":1}' }]);
+    const [item] = await db().select().from(datasetItems).where(eq(datasetItems.datasetId, set.id));
+    expect(item).toMatchObject({ input: "1", expected: '{"a":1}' });
   });
 
   it("gives each queued run to one worker", async () => {

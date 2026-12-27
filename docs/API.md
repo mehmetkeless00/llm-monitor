@@ -93,6 +93,33 @@ OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/json
 OTEL_EXPORTER_OTLP_TRACES_HEADERS=Authorization=Bearer%20llmm_...
 ```
 
+## GET /prompts/{slug}
+
+Returns the published version, or any version with `?version=3`.
+
+```json
+{ "id": "…", "slug": "grounded-answer", "name": "Grounded answer", "version": 2, "versionId": "…", "status": "published",
+  "messages": [{ "role": "system", "content": "Answer {{question}}" }], "variables": ["question"] }
+```
+
+Send `versionId` back as `promptVersionId` on a span to connect the call to the prompt.
+
+## GET /datasets/{id}
+
+`?limit=` (default 100, at most 200) and `?offset=`. Returns `{ id, name, description, total, limit, offset, items: [{ id, input, expected, metadata }] }`.
+
+## POST /evaluations
+
+Scores answers you produced yourself. No model is called: evaluators that need one are refused, so a key cannot spend money. At most 30 requests per minute per key.
+
+```json
+{ "datasetId": "…", "name": "Release 1.4", "provider": "openai", "model": "some-model", "passThreshold": 0.7,
+  "evaluators": [{ "type": "contains", "weight": 1, "params": { "ignoreCase": true } }],
+  "outputs": [{ "itemId": "…", "output": "…" }] }
+```
+
+Returns `201` with the run summary and `results` per item. An item without an answer counts as errored, not as failed.
+
 ## GET /health
 
 No key. `200 {"status":"ok"}` when the database answers, otherwise `503`.

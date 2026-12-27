@@ -3,10 +3,10 @@ import {
   bigint,
   boolean,
   check,
+  customType,
   foreignKey,
   index,
   integer,
-  jsonb,
   numeric,
   pgEnum,
   pgTable,
@@ -24,6 +24,16 @@ const updatedAt = () => at("updated_at").notNull().defaultNow();
 const id = () => uuid("id").primaryKey().defaultRandom();
 /** USD. Read as a string by the driver; convert once, in the service layer. */
 const usd = (name: string) => numeric(name, { precision: 20, scale: 10 });
+
+/**
+ * Drizzle's own jsonb column parses a value again after the driver has done so,
+ * which turns the stored text "1" into the number 1. This one does not.
+ */
+const jsonb = customType<{ data: unknown; driverData: unknown }>({
+  dataType: () => "jsonb",
+  toDriver: (value) => JSON.stringify(value),
+  fromDriver: (value) => value,
+});
 
 export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 export type JsonObject = { [key: string]: Json };
@@ -431,6 +441,8 @@ export const evalRuns = pgTable(
     erroredItems: integer("errored_items").notNull().default(0),
     avgScore: real("avg_score"),
     error: text("error"),
+    /** How often a worker picked the run up. More than one means a worker died during it. */
+    attempts: integer("attempts").notNull().default(0),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
     startedAt: at("started_at"),
     completedAt: at("completed_at"),

@@ -37,6 +37,8 @@ import { date, dateOrNull, isUuid, num, numOrNull, uuids } from "./sql";
 /** Runs that call a model are slow and may cost money, so they are kept smaller than a dataset can be. */
 export const MAX_MODEL_RUN_ITEMS = 200;
 const CONCURRENCY = 2;
+/** A run that takes its worker down this often is given up, or it would do so for ever. */
+const MAX_ATTEMPTS = 5;
 
 const label = (max: number) => z.string().trim().max(max).transform(cleanString);
 const optionalLabel = (max: number) => label(max).optional().transform((value) => value || undefined);
@@ -322,7 +324,14 @@ export async function processNextRun(): Promise<boolean> {
     const runId = await claim(guard);
     if (!runId) return false;
     try {
-      await work(runId);
+      // Counted before the work, because a crash leaves no chance to count it after.
+      const { rows } = await db().execute<{ attempts: number }>(sql`
+        update eval_runs set attempts = attempts + 1 where id = ${runId} returning attempts`);
+      if ((rows[0]?.attempts ?? 0) > MAX_ATTEMPTS) {
+        await finish(db(), runId, "failed", `This run was interrupted ${MAX_ATTEMPTS} times and has been stopped.`);
+      } else {
+        await work(runId);
+      }
     } catch (error) {
       logger.error({ runId, err: safeError(error) }, "evaluation run failed");
       await finish(db(), runId, "failed", "An internal error stopped this run. The server log has the details.");
