@@ -30,7 +30,7 @@ Every response carries `X-Request-Id`.
 
 ## POST /ingest
 
-Accepts 1 to 500 events. The default body limit is 4 MB. By default a key may send 600 requests and 60,000 events per minute.
+Accepts 1 to 500 events. The default body limit is 4 MB, and a body may hold at most 400,000 values. By default a key may send 600 requests and 60,000 events per minute.
 
 ```json
 {
@@ -110,7 +110,7 @@ Send `versionId` back as `promptVersionId` on a span to connect the call to the 
 
 ## POST /evaluations
 
-Scores answers you produced yourself. No model is called: evaluators that need one are refused, so a key cannot spend money. At most 30 requests per minute per key.
+Scores answers you produced yourself. No model is called: evaluators that need one are refused, so a key cannot spend money. At most 30 requests per minute per key, and 15 seconds of scoring per minute for the workspace; after that the answer is 429. An evaluator that takes too long on an answer gives no score for it, and the item counts as errored.
 
 ```json
 { "datasetId": "…", "name": "Release 1.4", "provider": "openai", "model": "some-model", "passThreshold": 0.7,

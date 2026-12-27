@@ -101,4 +101,4 @@ A milestone closes only after its tests pass and a reviewer other than the autho
 | Prompts contain secrets | Server-side redaction before storage, optional capture off, retention, documented limits |
 | Tenant leak through a missing filter | Access check in every service, composite keys that include `project_id`, dedicated isolation tests |
 | Analytics slow on large tables | Partial covering indexes, bounded date ranges, measured in milestone 16; rollup tables are the next step |
-| Docker and CI cannot be run here | Reported as unverified, never as passing |
+| Docker and CI cannot be run here | Reported as unverified, never as passing. Docker was run later, see [TEST_REPORT.md](TEST_REPORT.md#docker-and-https) |

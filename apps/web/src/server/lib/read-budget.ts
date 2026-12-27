@@ -13,7 +13,7 @@ const MAX_READS = 80_000_000;
 /**
  * One person or API key with slow clients must not keep the others out: most installations
  * have a single workspace, so its members count one by one. No read costs more than this,
- * apart from a full dataset or payload, which can be slightly above and then goes alone.
+ * apart from a payload full of tiny values, which then goes alone for its reader.
  */
 export const MAX_READS_PER_OWNER = 30_000_000;
 /** Dates, numbers and names of one row, as objects. */

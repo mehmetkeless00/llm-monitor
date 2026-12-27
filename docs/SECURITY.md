@@ -12,9 +12,20 @@ Report it privately on GitHub: [open a private report](https://github.com/mehmet
 
 Do not open a public issue for a vulnerability. Include the version or commit, the steps to reproduce it, and what an attacker gains. Never include real prompts, API keys or personal data.
 
-## Review of 2026-12-27
+## Reviews of 2026-12-27
 
-An independent review found two ways to freeze the app with one request, five medium problems and fourteen small ones. The high and medium ones are fixed, and `apps/web/tests/integration/security-*.test.ts` keeps them from coming back. What was left as it is appears under [known limitations](#other-known-limitations).
+**First.** An independent review found two ways to freeze the app with one request, five medium problems and fourteen small ones. The high and medium ones are fixed, and `apps/web/tests/integration/security-*.test.ts` keeps them from coming back. What was left as it is appears under [known limitations](#other-known-limitations).
+
+**Second.** Another audit, by an agent that wrote none of the code, found one high, one medium and six low problems. The high one: a slow evaluator, or many large schemas, could still hold the app for seconds with one request, although the first review was thought to have closed this. The same auditor then tried to break the fixes, in several rounds:
+
+- A cache added with the fixes could be filled until the process ran out of memory.
+- A few request bodies full of tiny values, each within its limit, did the same. So did a dozen large form bodies, on any page and **without an account**, because Next.js decodes them before the app is asked.
+- The endpoint that replaced those forms, and evaluation runs waiting for their turn, held memory that was not counted.
+- JSON inside a text field, as OpenTelemetry sends it, was not counted either. Five requests with one API key were enough.
+- Requests of a few kilobytes made the server load large stored values: an update of many spans, an export, a page.
+- Clients that stop reading an answer could keep the budget for reading to themselves. The first fix gave each workspace a share, which does not help the members of a single workspace. Now each person and each API key has one, no trace costs more than that, and the proxy ends a response after two minutes.
+
+All of this is fixed and has regression tests. Container images are named by tag and not by digest, so that a rebuild gets security updates. No way into another workspace was found: 57 calls with real ids of another tenant all answered "not found".
 
 ## Protections that exist
 
@@ -28,11 +39,12 @@ Paths are inside `apps/web/src`.
 | Guessing | Ten failed attempts per account in 15 minutes. A browser that signed in before has its own count, so a stranger cannot lock the owner out of it | `server/auth/accounts.ts` |
 | Sessions | 256-bit random token, stored only as an HMAC. `HttpOnly`, `SameSite=Lax`, and with an `https://` `APP_URL` also `Secure` with the `__Host-` prefix. Ends after 7 days | `server/auth/current.ts`, `server/auth/sessions.ts` |
 | API keys | 256-bit random, stored only as an HMAC, shown once. Expiry, rotation and revocation. A key stops working at once when it is revoked or its project is archived | `server/services/api-keys.ts`, `server/services/ingest.ts` |
-| Cross-site requests | Changes from the browser are Server Actions. Next.js refuses them when `Origin` and host differ, and the cookie is `SameSite=Lax` | Next.js, `server/auth/current.ts` |
+| Cross-site requests | Changes from the browser are Server Actions, or for large forms requests to `/api/app`. Next.js and the endpoint refuse them when `Origin` and host differ, and the cookie is `SameSite=Lax` | Next.js, `app/api/app/[name]/route.ts`, `server/auth/current.ts` |
 | Script injection | Telemetry is rendered as text by React. The content security policy allows only scripts with a nonce that changes per request. Framing is refused | `proxy.ts`, `components/traces/payload.tsx` |
 | SQL injection | Values are bound parameters. Sort columns and directions come from fixed lists | `server/services/traces.ts`, `server/services/analytics.ts` |
 | Request size and volume | JSON bodies stop at `INGEST_MAX_BODY_BYTES`. For gzip the limit applies to the unpacked bytes. Each key has a limit for requests and one for events per minute. Changes made in the browser are limited per person | `server/lib/http.ts`, `app/api/v1/otlp/v1/traces/route.ts` |
-| User-written rules | Regular expressions run on RE2. JSON schemas have limits for size, depth and time and cannot load remote references. Formulas have their own interpreter, without `eval`. Scoring inside a request pauses often and ends after five seconds of work | `server/domain/evaluators/` |
+| Memory | Pages take at most 16 KB from strangers and 128 KB from members, checked before anything is decoded. All bodies being read share 128 MB, and one workspace gets a quarter. What parsing them will cost is estimated from the number of separators, also inside text, and work above the budget waits, with workspaces taking turns. Evaluation runs have a budget of their own and are refused above it. A dataset holds at most 10 MB. Stored values come from PostgreSQL as text; the few places that need objects share a budget for reading, and one person or API key gets at most 30 of its 80 MB | `proxy.ts`, `server/lib/body-budget.ts`, `server/lib/read-budget.ts`, `server/services/datasets.ts` |
+| User-written rules | Regular expressions run on RE2. JSON schemas have limits for size, depth and time and cannot load remote references. Formulas have their own interpreter, without `eval`. No step of checking or scoring holds the process longer than about half a second. A request ends after five seconds of scoring, one request scores at a time, workspaces take turns, and each gets 15 seconds per minute. Compiled patterns have a limit of size and are freed with the request | `server/domain/evaluators/` |
 | Model providers | Addresses and keys come only from the server's environment, never from a user. Redirects are refused. API keys of a project cannot start model calls | `server/providers/`, `server/services/evaluations.ts` |
 | Errors and logs | Callers get a request id, not internals. Failed queries are logged without their parameters in API routes, actions and the worker | `server/lib/http.ts`, `server/lib/action.ts` |
 
@@ -76,7 +88,7 @@ Changes to the setting apply to telemetry received afterwards. Stored data is no
 
 Switch off payload storage in the project's settings, or set `captureContent: false` (`capture_content=False` in Python) in the SDK so the text never leaves your application. The second is stronger.
 
-With the project setting off, the `input` and `output` fields are dropped. Still stored: names, ids, tags, metadata and error messages, any of which can contain text you put there. Over OTLP only a fixed list of technical attributes is kept, because any library may put a prompt under a name nobody expected.
+With the project setting off, the `input` and `output` fields are dropped. Still stored: answers submitted for an evaluation, names, ids, tags, metadata and error messages, any of which can contain text you put there. Over OTLP only a fixed list of technical attributes is kept, because any library may put a prompt under a name nobody expected.
 
 ## Retention
 
@@ -88,7 +100,7 @@ Retention does not cover test cases copied from traces into datasets, evaluation
 
 1. **HTTPS.** Put a TLS proxy in front and set `APP_URL` to the `https://` address. Without it, cookies are not `Secure` and keys travel in clear text. The app then also sends HSTS with `includeSubDomains`, so every subdomain of that host must support HTTPS.
 2. **Network.** `pnpm dev` and `pnpm start` listen on `127.0.0.1`. The standalone server listens on every interface unless `HOSTNAME` says otherwise. The compose file publishes the port on `127.0.0.1` only.
-3. **Proxy.** Set `TRUST_PROXY=true` only when the proxy overwrites `X-Forwarded-For`. The app uses the first address in it, so a proxy that appends lets clients choose their address. Add limits per address for `/login`, `/setup` and `/api/`, and a time limit for request bodies.
+3. **Proxy.** Set `TRUST_PROXY=true` only behind a proxy that sets `X-Forwarded-For`. The app counts addresses from the end of that header, so what a client writes into it is ignored; with more than one proxy in a row, set `TRUST_PROXY_HOPS`; if that number is too low, all clients count as one address and share its sign-in limit. The [HTTPS setup](DEPLOYMENT.md#docker-compose-with-https) limits body size and time. Limits per address at the proxy are still yours to add.
 4. **First start.** In production `/setup` is closed until `SETUP_TOKEN` is set. Use a long random value.
 5. **Demo mode.** Leave `DEMO_MODE` at `false`. With it on, anyone who reaches the page signs in to one shared account that can write, delete, and use your Ollama server if one is configured. Changes are limited to 120 per minute, but storage is not. If you do run a public demo, reset it regularly with `pnpm db:seed --reset`.
 6. **Secrets.** Keep `AUTH_SECRET` and provider keys in a secret store, and a `.env` file readable by its owner only (`chmod 600`). A new `AUTH_SECRET` signs everyone out and invalidates every API key; passwords keep working. Rotate API keys under **API keys**.
@@ -105,4 +117,15 @@ Retention does not cover test cases copied from traces into datasets, evaluation
 - An LLM judge can be misled by the answer it grades. The answer is sent as data with a warning not to follow it, and only an exact score format is accepted, but this is no guarantee. Do not let a judge's score alone approve anything.
 - The judge and prompt runs send dataset content to the chosen provider without masking it.
 - The SDKs accept `http://` for any host. They warn when the host is not local.
+- Scoring runs in the web process, on a clock that stops it. A separate process would be the stronger barrier. Heavy but allowed scoring still slows the app down.
+- The memory budgets are estimates for the default limit of 1 GB per container. They count per process, and they rest on estimates, not on measured memory.
+- A very large trace is not shown in full: metadata beyond the budget is left out, and error messages beyond 512 KB in total are shortened. Both are marked.
+- The app itself has no time limit for clients that stop reading an answer. The supplied Caddy setup has one; without a proxy, such a client keeps its share. The setup does not offer HTTP/3, because that limit was not tested with it.
+- Someone with two identities, for example an account and an API key, who keeps a large download open with each can make large reads of others wait or fail as "busy" until the proxy ends the downloads. Only admins and owners can create keys.
+- Reading pages has no rate limit, and the text of a trace is loaded before room for it is reserved. Many requests of members at once slow the app down for everyone.
+- Small batches that update many spans can cause seconds of work in PostgreSQL. The more workspaces flood the app, the longer the others wait for scoring.
+- A workspace can hold only one waiting evaluation run with answers of about 4 MB at a time; others get 503 and must be sent again.
+- When several updates of one record in the same batch exceed 128 KB of metadata together, the metadata of all of them is dropped.
+- An owner who adds a member learns whether an address already belongs to another workspace.
+- A key holder who sends the largest allowed batches all the time can keep the process busy: each one takes up to about 0.3 seconds, and only their number is limited.
 - Without a trusted proxy the app cannot tell clients apart by address, so a flood of sign-in attempts makes `/login` answer "busy" to everyone. The rest of the app keeps working.

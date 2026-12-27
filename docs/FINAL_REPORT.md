@@ -8,10 +8,10 @@ LLM Monitor 0.1.0, 2026-12-27.
 
 **Before a public deployment**, these conditions apply:
 
-1. Run the CI workflow once. The Docker image and the compose stack have never been built or started.
-2. Turn on "Private vulnerability reporting" on GitHub when the repository becomes public. [SECURITY.md](SECURITY.md) sends reporters there.
-3. Try it behind a real HTTPS proxy.
-4. Have someone outside the project test its security. There was a code review with attack scripts, not a penetration test.
+1. Let the CI workflow run once. It has not run yet. The same checks pass locally, and the Docker image was built and run locally.
+2. Start the [HTTPS setup](DEPLOYMENT.md#docker-compose-with-https) with the real domain. It was tested with `localhost`, so no public certificate was requested.
+3. Have someone outside the project test its security. There were code audits with attack scripts, not a penetration test.
+4. Turn on "Private vulnerability reporting" on GitHub when the repository becomes public. [SECURITY.md](SECURITY.md) sends reporters there.
 
 ## Done
 
@@ -34,11 +34,9 @@ LLM Monitor 0.1.0, 2026-12-27.
 
 ## Known problems
 
-- Unsaved edits of a prompt are lost without a warning when another version is opened.
-- Missing records show the "Not found" page with HTTP status 200, because the page has already started to load. The API answers 404.
-- The trace list goes forward and back to the first page, but has no "previous" link. The back button of the browser works.
-- Steps that start in the same millisecond have no defined order in the trace view.
-- An invalid regular expression shows the message of the library as it is.
+- The browser's back button leaves unsaved prompt text without a question. Links, menus and closing the tab ask first.
+- A list page with a filter for a project that does not exist shows "Not found" with HTTP status 200. Pages of single records answer 404.
+- Steps that start and end in the same millisecond have no meaningful order in the trace view.
 - The "Not run" list in the [test report](TEST_REPORT.md#not-run) names everything that was never tried.
 
 ## Decisions
@@ -66,15 +64,24 @@ Never more than two specialist agents worked at the same time, each on its own f
 | Frontend | All pages and their server actions |
 | Security | Review and attack scripts, security documents |
 | Auditor | Final independent review |
+| Second security auditor | Independent audit before exposure, then a check of the fixes |
 
 ## Security findings
 
 The review found 2 high, 5 medium and 14 low problems. The two high ones let a single request freeze the app. High and medium findings are fixed and covered by regression tests. What was accepted is listed in [SECURITY.md](SECURITY.md#other-known-limitations). The final audit found no missing access check, no leak between workspaces and no exposed secret.
 
+A second audit, by an agent that wrote none of the code, ran before the app was to face the internet. It attacked every fix again until nothing serious was left:
+
+- **Before its fixes**, one request could hold the app for seconds. A stranger could stop it with a dozen form requests of 8 MB, and an API key or a member could do so with small requests that became, or loaded, millions of tiny values.
+- **Problems that the fixes themselves added.** A cache could be filled until the process ran out of memory, and a new form endpoint did not count all it held. Both were found by the same auditor and fixed.
+- **It took several rounds**, because each fix closed one path and the next round found another of the same kind. Since then one rule covers all of them: received or stored JSON becomes objects only within a budget. See [SECURITY.md](SECURITY.md#reviews-of-2026-12-27).
+- **What was never found:** a way into another workspace, a missing access check, or an exposed secret.
+
+The attacks were repeated against the Docker image behind HTTPS. The app kept answering and was not restarted. Figures: [TEST_REPORT.md](TEST_REPORT.md#docker-and-https). What is left: [SECURITY.md](SECURITY.md#other-known-limitations).
 
 ## Test results
 
-194 unit, 150 integration, 73 SDK and 21 end-to-end tests pass, and the production build succeeds. Details, speed and what was not run: [TEST_REPORT.md](TEST_REPORT.md).
+196 unit, 190 integration, 73 SDK and 24 end-to-end tests pass. The production build and the Docker image succeed, and the stack was tried behind HTTPS. Details, speed and what was not run: [TEST_REPORT.md](TEST_REPORT.md).
 
 ## Start
 
@@ -89,4 +96,4 @@ For a fresh clone, follow the [README](../README.md#try-the-demo).
 
 ## Missing for production
 
-Besides the conditions above: backups and a tested restore, monitoring of the worker, a load test with the expected traffic, and a decision on how long traces are kept.
+Besides the conditions above: a schedule for the [backup](DEPLOYMENT.md#backup-and-restore), monitoring of the worker, limits per address at the proxy, and a decision on how long traces are kept.

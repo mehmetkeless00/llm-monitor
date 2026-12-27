@@ -17,6 +17,7 @@ The app keeps no state in memory between requests, so several instances can run 
 ```
 app/            pages and route handlers: parse, authenticate, call a service, render
 server/actions  server actions: the same for changes made in the browser
+server/large-forms.ts  the same for forms above 128 KB, called through /api/app
 server/services rules and SQL; every function checks access itself
 server/domain   pure functions: cost, redaction, evaluators, span tree, OTLP mapping
 server/providers adapters that call a model; used only when configured

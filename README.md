@@ -47,7 +47,7 @@ docker compose up --build
 grep SETUP_TOKEN .env   # asked for at http://localhost:3100/setup
 ```
 
-The image has not been built by the author yet; see the [test report](docs/TEST_REPORT.md).
+For a server that others can reach, use the [HTTPS setup](docs/DEPLOYMENT.md#docker-compose-with-https).
 
 ## Send your first trace
 

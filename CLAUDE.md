@@ -16,6 +16,7 @@ Open-source LLM observability and evaluation. Modular monolith: Next.js 16 app (
 - **Schema**: edit `src/server/db/schema.ts`, then `pnpm db:generate --name <what>`. Never edit an applied migration.
 - **Errors**: throw `AppError` for expected failures; its message is shown to users. API routes are wrapped in `route()`.
 - **Never log or put in an error**: prompts, responses, metadata, keys, tokens.
+- **Memory**: received JSON goes through `readJson` with the lease of `route()`; stored JSON is selected as text and shortened in PostgreSQL, or parsed after `reserveRead`. A small request can name large records. New paths get a case in `security-stored.test.ts`.
 - **Honest data**: no invented numbers. Unknown price means `NULL` cost plus an unpriced count. Demo data lives in the organization with `is_demo` and is labelled.
 - **User-supplied regex** runs through `re2js`, never `RegExp`.
 - **No paid calls**: provider adapters run only when configured, and tests use a local fake server.

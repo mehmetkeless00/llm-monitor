@@ -76,8 +76,9 @@ Ingestion: check the key, count the request, read the body up to its limit, vali
 | Server used to reach internal addresses | No address comes from a user; redirects refused; remote schema references refused | The operator's own `OLLAMA_BASE_URL` and `OPENAI_BASE_URL` are used as given |
 | Database or backup copied | Keys and tokens are HMACs, passwords are scrypt hashes | Prompts and answers are readable |
 | **Denial of service** | | |
-| Large or compressed bodies | Limit on unpacked bytes, 500 events per ingest batch, bounded depth and field sizes | The largest allowed body still costs some processing time |
-| Expensive rules | RE2, time limit for schemas, limits for formulas | A run in the request may use five seconds, in short slices |
+| Large or compressed bodies | Limit on unpacked bytes, 500 events per ingest batch, bounded depth and field sizes. Form bodies are checked before Next.js decodes them | The largest allowed body still costs some processing time |
+| Many bodies at once | Budgets for memory, for what is received and for what is loaded, a share per workspace, workspaces take turns | The budgets are estimates. Several workspaces together can use them up; others then get 503 for a while |
+| Expensive rules | RE2, a clock on every step, one budget per request, 15 seconds per workspace and minute, one request at a time | Up to a quarter of the time of the web process per workspace, in steps of up to half a second |
 | Slow queries | 20 second limit per statement, range of at most 400 days, partial indexes | Signed-in users have no limit on reading |
 | Sign-in floods | Limit per account, and per address behind a trusted proxy | A flood can make `/login` answer 503 for everyone |
 | Filling the disk | Requests per minute per key, retention | No limit on volume, none at all for people and demo visitors |
@@ -86,12 +87,12 @@ Ingestion: check the key, count the request, read the body up to its limit, vali
 | Taking over an account by adding its email | Addresses that belong to another workspace are refused | None found |
 | Code execution through formulas or schemas | Own interpreter; Ajv with strict options | Ajv generates code from schemas, so this rests on Ajv. The time limit is not a sandbox |
 | Spending money | API keys and demo visitors cannot use paid providers | Any member can, without a limit on runs |
-| Compromised dependency | Lockfile, three-day minimum age, install scripts blocked, audit in CI | CI actions are pinned by tag, not by commit |
+| Compromised dependency | Lockfile, three-day minimum age, install scripts blocked, audit in CI | Container images are pinned by tag, not by digest |
 
 ## Assumptions
 
 - The operator, the host and the database server are trusted, and PostgreSQL is not reachable from outside.
-- A TLS proxy is in front of every installation that others can reach, and it overwrites `X-Forwarded-For` if `TRUST_PROXY` is on.
+- A TLS proxy is in front of every installation that others can reach, and it sets `X-Forwarded-For` if `TRUST_PROXY` is on.
 - `AUTH_SECRET` is random and secret.
 - Owners of an organization are trusted within it. They can set the passwords of its members.
 - Applications that hold a key are run by the organization that owns the project.
