@@ -97,3 +97,21 @@ test("recorded answers are scored by a deterministic evaluation", async ({ page 
   await page.getByRole("link", { name: /^Failed/ }).click();
   await expect(page.getByRole("list", { name: "Results" }).getByText("Barcelona")).toBeVisible();
 });
+
+test("a large file of one long line is imported without freezing the page", async ({ page }) => {
+  await page.goto("/datasets");
+  await page.getByRole("button", { name: "Create dataset" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Project").selectOption({ label: PROJECT });
+  await dialog.getByLabel("Name").fill("Long texts");
+  await dialog.getByRole("button", { name: "Create dataset" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Long texts" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Import JSON" }).click();
+  // The line breaks double in the request, which is then larger than a Server Action may be.
+  const items = Array.from({ length: 38 }, (_, i) => ({ input: `${i} "\u015f"\n`.repeat(9_000) }));
+  await dialog.getByLabel("File").setInputFiles({ name: "long.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(items)) });
+  await expect(dialog.getByText(/only its beginning is shown/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Import items" }).click();
+  await expect(page.getByText("38 items imported")).toBeVisible();
+});

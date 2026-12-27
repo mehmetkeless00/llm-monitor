@@ -158,12 +158,17 @@ export function DeleteItem({ datasetId, item }: { datasetId: string; item: { id:
 
 const EXAMPLE = '[{ "input": { "question": "…" }, "expected": "…", "recordedOutput": "…" }]';
 
+/** A browser needs many seconds to draw a file of one long line, so of a large file only the start is shown. */
+const MAX_SHOWN = 100_000;
+
 export function ImportItems({ datasetId }: { datasetId: string }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
+  const [isFile, setIsFile] = useState(false);
   const [fileProblem, setFileProblem] = useState<string>();
   const { run, pending, message, reset } = useAction();
   const problem = tooLarge(text) ? TOO_LARGE : message;
+  const cut = isFile && text.length > MAX_SHOWN;
   return (
     <Dialog
       open={open}
@@ -173,7 +178,10 @@ export function ImportItems({ datasetId }: { datasetId: string }) {
         setOpen(next);
         reset();
         setFileProblem(undefined);
-        if (next) setText("");
+        if (next) {
+          setText("");
+          setIsFile(false);
+        }
       }}
       title="Import items"
       description="Adds items to this dataset. If one item is not valid, nothing is imported."
@@ -200,11 +208,26 @@ export function ImportItems({ datasetId }: { datasetId: string }) {
                 if (file.size > MAX_UPLOAD_BYTES) return setFileProblem(TOO_LARGE);
                 setFileProblem(undefined);
                 setText(await file.text());
+                setIsFile(true);
               }}
             />
           )}
         </Field>
-        <TextArea label="JSON" mono rows={12} value={text} onChange={(event) => setText(event.target.value)} error={problem} spellCheck={false} hint={<>A list of items, up to 1,000. Only the input is required: <code className="font-mono">{EXAMPLE}</code></>} required />
+        <TextArea
+          label="JSON"
+          mono
+          rows={12}
+          value={cut ? text.slice(0, 2_000) : text}
+          readOnly={cut}
+          onChange={(event) => {
+            setText(event.target.value);
+            setIsFile(false);
+          }}
+          error={problem}
+          spellCheck={false}
+          hint={cut ? `The file is large, so only its beginning is shown. All ${(text.length / 1_000_000).toFixed(1)} million characters will be imported.` : <>A list of items, up to 1,000. Only the input is required: <code className="font-mono">{EXAMPLE}</code></>}
+          required
+        />
       </Form>
     </Dialog>
   );
