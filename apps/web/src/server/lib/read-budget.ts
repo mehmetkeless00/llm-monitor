@@ -10,8 +10,14 @@ import { FairLine } from "./fair-line";
  * PostgreSQL instead.
  */
 const MAX_READS = 80_000_000;
-/** One workspace with slow clients must not keep the others out. A single larger read is still possible. */
-const MAX_READS_PER_OWNER = 40_000_000;
+/**
+ * One person or API key with slow clients must not keep the others out: most installations
+ * have a single workspace, so its members count one by one. No read costs more than this,
+ * apart from a full dataset or payload, which can be slightly above and then goes alone.
+ */
+export const MAX_READS_PER_OWNER = 30_000_000;
+/** Dates, numbers and names of one row, as objects. */
+export const ROW_COST = 3_000;
 /** Ordinary records pass at once. */
 const SMALL = 500_000;
 const MAX_WAIT_MS = 10_000;
@@ -35,8 +41,9 @@ function startNext(): void {
     const { owner, entry } = next;
     if (!entry.gone && reads > 0 && reads + entry.cost > MAX_READS) return;
     line.take(owner);
-    if (entry.gone) continue;
+    // Also after giving up, or an owner who keeps asking for much would hold up the line for good.
     line.toEnd(owner);
+    if (entry.gone) continue;
     reads += entry.cost;
     readsBy.set(owner, (readsBy.get(owner) ?? 0) + entry.cost);
     entry.start();
@@ -78,6 +85,8 @@ export async function reserveRead(owner: string, cost: number): Promise<void> {
     setImmediate(release);
   }
 }
+
+export const readerOf = (ctx: { userId: string } | { apiKeyId: string }): string => ("userId" in ctx ? `user:${ctx.userId}` : `key:${ctx.apiKeyId}`);
 
 /** What these JSON texts will cost as objects. */
 export const parseCost = (texts: (string | null)[]): number =>

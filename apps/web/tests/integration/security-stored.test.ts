@@ -8,7 +8,7 @@ import { createDataset, exportDataset, getDataset, getDatasetForKey, getItem } f
 import { createRun, getRun } from "@/server/services/evaluations";
 import { ingest } from "@/server/services/ingest";
 import { getSpanPayload, getTrace } from "@/server/services/traces";
-import { createTenant } from "./helpers";
+import { addUser, createTenant } from "./helpers";
 
 let t: Awaited<ReturnType<typeof createTenant>>;
 let datasetId: string;
@@ -93,12 +93,31 @@ it("the budget for reading waits, takes turns and is given back", async () => {
   await read("a", "last", 70e6);
 });
 
-it("N16: a workspace whose clients never finish reading does not block another one", async () => {
+const read = (owner: string, cost: number) => reserveRead(owner, cost).then(() => true, (error) => error.code);
+const soon = (work: Promise<unknown>) => Promise.race([work.then(() => "done", (error) => error.code), new Promise((resolve) => setTimeout(resolve, 1_000, "waits"))]);
+
+/** Runs `work` with responses that stay open until `close` is called: their clients do not read. */
+async function withOpenResponses(work: (open: (() => void)[], close: () => Promise<void>) => Promise<void>): Promise<void> {
   const web = globalThis as { llmMonitorAfter?: (work: () => void) => void };
   const open: (() => void)[] = [];
-  const read = (owner: string, cost: number) => reserveRead(owner, cost).then(() => true, (error) => error.code);
-  web.llmMonitorAfter = (work) => void open.push(work);
+  const close = async () => {
+    // Twice, because closing one lets a waiting one start.
+    for (let i = 0; i < 2; i++) {
+      while (open.length) open.shift()!();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  };
+  web.llmMonitorAfter = (release) => void open.push(release);
   try {
+    await work(open, close);
+  } finally {
+    delete web.llmMonitorAfter;
+    await close();
+  }
+}
+
+it("N16: a reader whose clients never finish reading does not block another one", () =>
+  withOpenResponses(async (_, close) => {
     expect([await read("slow", 30e6), await Promise.race([read("slow", 30e6), new Promise((resolve) => setTimeout(resolve, 50, "waits"))])]).toEqual([true, "waits"]);
     const other = await createTenant();
     const set = await createDataset(other.ctx, other.project.id, { name: "other" });
@@ -110,12 +129,66 @@ it("N16: a workspace whose clients never finish reading does not block another o
     expect(await read("slow too", 38e6)).toBe(true);
     expect(await read("third", 30e6)).toBe("unavailable");
     // Closed: the one that waited goes on, and everything is free again.
-    while (open.length) open.shift()!();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    while (open.length) open.shift()!();
+    await close();
     expect(await read("third", 900e6)).toBe(true);
-  } finally {
-    delete web.llmMonitorAfter;
-    while (open.length) open.shift()!();
-  }
-}, 40_000);
+  }), 40_000);
+
+it("N16: members of one workspace do not block each other", () =>
+  withOpenResponses(async () => {
+    const colleague = await addUser(t.org.id, t.org.name, "viewer");
+    await exportDataset(t.ctx, datasetId);
+    expect(await soon(exportDataset(t.ctx, datasetId))).toBe("waits");
+    expect(await soon(exportDataset(colleague, datasetId))).toBe("done");
+  }), 40_000);
+
+it("N16: the largest trace costs no more than one share", () =>
+  withOpenResponses(async (_, close) => {
+    const filler = Array.from({ length: 10_000 }, () => ({}));
+    for (let batch = 0; batch < 3; batch++) {
+      await ingest(t.key, Array.from({ length: 20 }, (_, i) => event(`big${batch}-${i}`, { traceId: "t-big", input: filler, metadata: { a: filler } })));
+    }
+    const { spans } = await getTrace(t.ctx, t.project.id, "t-big");
+    expect(spans).toHaveLength(60);
+    expect(spans[0]!.metadata.a).toHaveLength(10_000);
+    expect(spans.filter(({ metadata }) => "_truncated" in metadata).length).toBeGreaterThan(30);
+    expect(spans.at(-1)!.payload).toBe("omitted");
+    // Two more readers with a full share each: possible only if the trace took at most 30 MB, and the third gets what is left.
+    expect(await soon(read("second", 30e6))).toBe("done");
+    expect(await soon(read("third", 19e6))).toBe("done");
+    await close();
+    expect((await getSpanPayload(t.ctx, t.project.id, "big2-19")).input).toHaveLength(10_000);
+  }), 60_000);
+
+it("N17: long error messages and the texts of a run are counted", () =>
+  withOpenResponses(async (open, close) => {
+    const message = "e".repeat(8_000);
+    for (let batch = 0; batch < 2; batch++) {
+      await ingest(t.key, Array.from({ length: 500 }, (_, i) => event(`e${batch}-${i}`, { traceId: "t-errors", status: "error", error: { message } })));
+    }
+    const { spans } = await getTrace(t.ctx, t.project.id, "t-errors");
+    expect(open).toHaveLength(1);
+    expect(spans).toHaveLength(1_000);
+    expect(spans[0]!.errorMessage).toBe(message);
+    expect(spans.at(-1)!.errorMessage).toMatch(/^e{200} … \(shortened: this trace is too large\)$/);
+    expect(spans.reduce((sum, span) => sum + span.errorMessage!.length, 0)).toBeLessThan(800_000);
+    await close();
+
+    const set = await createDataset(t.ctx, t.project.id, { name: "long answers" });
+    await db().execute(sql`
+      insert into dataset_items (dataset_id, position, input, recorded_output)
+      select ${set.id}::uuid, n, to_jsonb(repeat('i', 20000)), repeat('a', 20000) from generate_series(1, 50) n`);
+    const { id } = await createRun(t.ctx, { datasetId: set.id, target: { source: "recorded" }, evaluators: [{ type: "length", params: { min: 1 } }] });
+    await close();
+    await getRun(t.ctx, id, { limit: 50 });
+    expect(open).toHaveLength(1);
+  }), 60_000);
+
+it("someone who keeps asking for too much does not hold up smaller reads for good", () =>
+  withOpenResponses(async () => {
+    await Promise.all([read("b", 30e6), read("c", 25e6)]);
+    // Always one that has not given up yet.
+    const greedy = [0, 4_000, 8_000].map((delay) => new Promise((resolve) => setTimeout(resolve, delay)).then(() => read("a", 29e6)));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(await read("d", 1e6)).toBe(true);
+    expect(await Promise.all(greedy)).toEqual(["unavailable", "unavailable", "unavailable"]);
+  }), 40_000);

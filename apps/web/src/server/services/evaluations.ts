@@ -30,6 +30,7 @@ import { FairLine } from "../lib/fair-line";
 import { safeError } from "../lib/http";
 import { logger } from "../lib/logger";
 import { rateLimit } from "../lib/rate-limit";
+import { parseCost, readerOf, reserveRead, ROW_COST } from "../lib/read-budget";
 import { availableProviders, ProviderError, type Completion, type LlmProvider } from "../providers";
 import { recordAudit } from "./audit";
 import { MAX_DATASET_ITEMS, MAX_VALUE_CHARS, pageOf, valueText, type Dataset, type Page } from "./datasets";
@@ -690,6 +691,8 @@ export async function getRun(
     db().execute<{ count: string }>(sql`select count(*) as count from eval_results e where e.run_id = ${id} and ${filter}`),
   ]);
   if (!run) throw notFound("Evaluation run");
+  await reserveRead(readerOf(ctx), results.reduce((sum, { input, expected, output, details }) =>
+    sum + ROW_COST + (input.length + (expected?.length ?? 0) + (output?.length ?? 0)) * 3 + parseCost([JSON.stringify(details)]), 0));
   return { run, results, total: num(count.rows[0]!.count) };
 }
 

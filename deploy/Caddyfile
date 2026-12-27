@@ -2,6 +2,8 @@
 # for `localhost` it signs one with a CA of its own.
 {
 	servers {
+		# Without HTTP/3, whose clients may not be bound by the write timeout below.
+		protocols h1 h2
 		timeouts {
 			read_header 10s
 			read_body 60s

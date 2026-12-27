@@ -8,7 +8,7 @@ import { datasetItems, datasets, spanPayloads, spans, type Json, type JsonObject
 import { cleanJson, cleanString, TOO_DEEP } from "../domain/payload";
 import { countValues } from "../lib/body-budget";
 import { AppError, notFound } from "../lib/errors";
-import { parseCost, reserveRead } from "../lib/read-budget";
+import { parseCost, readerOf, reserveRead } from "../lib/read-budget";
 import { recordAudit } from "./audit";
 import { isUniqueViolation, ownedDataset } from "./owned";
 import { date, dateOrNull, isUuid, num } from "./sql";
@@ -177,7 +177,7 @@ export async function getItem(ctx: AuthContext, datasetId: string, itemId: strin
     .from(datasetItems)
     .where(and(eq(datasetItems.id, itemId), eq(datasetItems.datasetId, id)));
   if (!row) throw notFound("Item");
-  await reserveRead(ctx.orgId, parseCost([row.input, row.expected, row.metadata]));
+  await reserveRead(readerOf(ctx), parseCost([row.input, row.expected, row.metadata]));
   return { input: JSON.parse(row.input), expected: row.expected === null ? null : JSON.parse(row.expected), recordedOutput: row.recordedOutput, metadata: JSON.parse(row.metadata) };
 }
 
@@ -190,22 +190,22 @@ export async function getDatasetForKey(ctx: ApiKeyContext, datasetId: string, pa
     .where(and(eq(datasets.id, datasetId), eq(datasets.projectId, ctx.projectId)));
   if (!dataset) throw notFound("Dataset");
   const fields = sql`'id', id, 'input', input, 'expected', expected, 'metadata', metadata`;
-  return { dataset, total: await countItems(dataset.id), items: await itemsAsJson(ctx.orgId, dataset.id, fields, pageOf(page)) };
+  return { dataset, total: await countItems(dataset.id), items: await itemsAsJson(readerOf(ctx), dataset.id, fields, pageOf(page)) };
 }
 
 /** The text of a file that `importItems` reads again. */
 export async function exportDataset(ctx: AuthContext, datasetId: string): Promise<{ name: string; json: string }> {
   const { id, name, description } = await ownedDataset(ctx, datasetId, "read");
   const fields = sql`'input', input, 'expected', expected, 'recordedOutput', recorded_output, 'metadata', metadata`;
-  const items = await itemsAsJson(ctx.orgId, id, fields, { limit: MAX_DATASET_ITEMS, offset: 0 });
+  const items = await itemsAsJson(readerOf(ctx), id, fields, { limit: MAX_DATASET_ITEMS, offset: 0 });
   return { name, json: `{\n"name": ${JSON.stringify(name)},\n"description": ${JSON.stringify(description)},\n"items": ${items}\n}\n` };
 }
 
 /** PostgreSQL writes the JSON, so it never becomes objects here. */
-async function itemsAsJson(orgId: string, datasetId: string, fields: SQL, { limit, offset }: Required<Page>): Promise<string> {
+async function itemsAsJson(reader: string, datasetId: string, fields: SQL, { limit, offset }: Required<Page>): Promise<string> {
   const page = sql`(select * from dataset_items where dataset_id = ${datasetId} order by position, id limit ${limit} offset ${offset}) i`;
   const size = await db().execute<{ bytes: string }>(sql`select coalesce(sum(${itemBytes}), 0) as bytes from ${page}`);
-  await reserveRead(orgId, num(size.rows[0]!.bytes) * 3);
+  await reserveRead(reader, num(size.rows[0]!.bytes) * 3);
   const { rows } = await db().execute<{ items: string | null }>(sql`
     select string_agg(json_build_object(${fields})::text, E',\\n' order by position, id) as items from ${page}`);
   return `[${rows[0]!.items ?? ""}]`;
@@ -327,7 +327,7 @@ export async function addItemFromSpan(ctx: AuthContext, projectId: string, spanI
     .leftJoin(spanPayloads, and(eq(spanPayloads.projectId, spans.projectId), eq(spanPayloads.spanId, spans.id)))
     .where(and(eq(spans.projectId, projectId), eq(spans.id, spanId)));
   if (!row) throw notFound("Span");
-  await reserveRead(ctx.orgId, parseCost([row.input, row.output]));
+  await reserveRead(readerOf(ctx), parseCost([row.input, row.output]));
   const [input, answer] = [row.input, row.output].map((text): Json => (text === null ? null : JSON.parse(text)));
   if (input === null || input === undefined || input === "") throw new AppError("conflict", "The input of this span was not stored, so it cannot become a test case.");
   const output = answer === null || answer === undefined ? null : typeof answer === "string" ? answer : JSON.stringify(answer);

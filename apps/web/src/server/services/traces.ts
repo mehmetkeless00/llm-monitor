@@ -7,7 +7,7 @@ import { runStatus, spanKind, type Json, type JsonObject } from "../db/schema";
 import type { CostSource, RunStatus, SpanKind } from "../domain/telemetry";
 import { cleanString } from "../domain/payload";
 import { AppError, notFound } from "../lib/errors";
-import { parseCost, reserveRead } from "../lib/read-budget";
+import { MAX_READS_PER_OWNER, parseCost, readerOf, reserveRead, ROW_COST } from "../lib/read-budget";
 import { date, dateOrNull, likePattern, num, numOrNull, uuids } from "./sql";
 
 const optionalText = z.string().trim().max(200).optional().transform((value) => (value ? cleanString(value) : undefined));
@@ -256,6 +256,10 @@ const MAX_SPANS = 1_000;
 /** Inputs and outputs sent with the trace. The page asks for the rest when a span is opened. */
 const MAX_PAYLOAD_TOTAL = 256 * 1024;
 const MAX_METADATA_TOTAL = 2 * 1024 * 1024;
+/** After this many bytes of error messages in one trace, the others are shortened. */
+const MAX_ERROR_TOTAL = 512 * 1024;
+const SHORT_ERROR = 200;
+const LEFT_OUT = '{"_truncated": "Left out: this trace is too large."}';
 
 type SpanRow = {
   id: string;
@@ -300,13 +304,16 @@ export async function getTrace(ctx: AuthContext, projectId: string, traceId: str
       with sized as (
         select s.*, y.span_id is not null as has_payload, coalesce(y.redactions, 0) as redactions,
           sum(coalesce(y.input_bytes, 0)::bigint + coalesce(y.output_bytes, 0)) over (order by s.started_at, s.id) <= ${MAX_PAYLOAD_TOTAL} as fits,
-          sum(octet_length(s.metadata::text)) over (order by s.started_at, s.id) <= ${MAX_METADATA_TOTAL} as metadata_fits
+          sum(octet_length(s.metadata::text)) over (order by s.started_at, s.id) <= ${MAX_METADATA_TOTAL} as metadata_fits,
+          sum(coalesce(octet_length(s.error_message), 0)) over (order by s.started_at, s.id) <= ${MAX_ERROR_TOTAL} as error_fits
         from spans s left join span_payloads y on y.project_id = s.project_id and y.span_id = s.id
         where s.project_id = ${project.id} and s.trace_id = ${traceId}
         order by s.started_at, s.id limit ${MAX_SPANS + 1})
       select s.id, s.parent_span_id, s.kind, s.name, s.status, s.provider, s.model, s.started_at, s.ended_at, s.latency_ms,
         s.ttft_ms, s.input_tokens, s.cached_input_tokens, s.output_tokens, s.cost_usd, s.cost_source, s.error_type,
-        s.error_message, case when s.metadata_fits then s.metadata::text else '{"_truncated": "Left out: this trace is too large."}' end as metadata, v.id as prompt_version_id, p.id as prompt_id, p.name as prompt_name,
+        case when s.error_fits or length(s.error_message) <= ${SHORT_ERROR}::int then s.error_message
+          else left(s.error_message, ${SHORT_ERROR}::int) || ' … (shortened: this trace is too large)' end as error_message,
+        case when s.metadata_fits then s.metadata::text else ${LEFT_OUT} end as metadata, v.id as prompt_version_id, p.id as prompt_id, p.name as prompt_name,
         v.version as prompt_version, y.input::text, y.output::text, s.redactions,
         case when not s.has_payload then 'none' when s.fits then 'stored' else 'omitted' end as payload
       from sized s
@@ -317,12 +324,32 @@ export async function getTrace(ctx: AuthContext, projectId: string, traceId: str
   ]);
   const row = found.rows[0];
   if (!row) throw notFound("Trace");
-  await reserveRead(ctx.orgId, parseCost([row.metadata, ...spans.rows.flatMap((span) => [span.metadata, span.input, span.output])]));
+  await reserveRead(readerOf(ctx), limitCost(row.metadata, spans.rows));
   return {
     trace: { ...toSummary(row), metadata: JSON.parse(row.metadata), createdAt: date(row.created_at), updatedAt: date(row.updated_at) },
     spans: spans.rows.slice(0, MAX_SPANS).map(toSpan),
     spansTruncated: spans.rows.length > MAX_SPANS,
   };
+}
+
+/**
+ * Leaves out what would make this one trace cost more than the share of its reader, and
+ * returns what the rest costs. Bytes alone do not tell: 2 MB of `{}` need 130 MB as objects.
+ */
+function limitCost(traceMetadata: string, spans: SpanRow[]): number {
+  let cost = parseCost([traceMetadata]);
+  for (const span of spans) cost += ROW_COST + (span.error_message?.length ?? 0) * 3;
+  const add = (texts: (string | null)[]): boolean => {
+    const more = parseCost(texts);
+    if (cost + more > MAX_READS_PER_OWNER) return false;
+    cost += more;
+    return true;
+  };
+  for (const span of spans) {
+    if (!add([span.metadata])) span.metadata = LEFT_OUT;
+    if (span.payload === "stored" && !add([span.input, span.output])) Object.assign(span, { payload: "omitted", input: null, output: null });
+  }
+  return cost;
 }
 
 const parsed = (text: string | null): Json => (text === null ? null : JSON.parse(text));
@@ -367,7 +394,7 @@ export async function getSpanPayload(
     select input::text, output::text, redactions from span_payloads where project_id = ${project.id} and span_id = ${spanId}`);
   const [row] = rows;
   if (!row) throw notFound("Payload");
-  await reserveRead(ctx.orgId, parseCost([row.input, row.output]));
+  await reserveRead(readerOf(ctx), parseCost([row.input, row.output]));
   return { input: parsed(row.input), output: parsed(row.output), redactions: row.redactions };
 }
 
