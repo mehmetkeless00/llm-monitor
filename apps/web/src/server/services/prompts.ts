@@ -1,7 +1,7 @@
 import "server-only";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { requireProject, type ApiKeyContext, type AuthContext } from "../auth/context";
+import { readableProjectIds, requireProject, type ApiKeyContext, type AuthContext } from "../auth/context";
 import { db, type Executor } from "../db/client";
 import { prompts, promptVersions, type PromptMessage } from "../db/schema";
 import { cleanString } from "../domain/payload";
@@ -10,7 +10,7 @@ import { AppError, notFound } from "../lib/errors";
 import { slugify } from "../lib/slug";
 import { recordAudit } from "./audit";
 import { ownedPrompt, ownedPromptVersion } from "./owned";
-import { date, dateOrNull, likePattern, num, numOrNull } from "./sql";
+import { date, dateOrNull, isUuid, likePattern, num, numOrNull, uuids } from "./sql";
 
 export type PromptStatus = "draft" | "published" | "archived";
 export type Prompt = typeof prompts.$inferSelect;
@@ -210,6 +210,15 @@ export async function promptUsage(ctx: AuthContext, promptId: string): Promise<P
     unpricedCalls: num(row.unpriced),
     lastUsedAt: dateOrNull(row.last_used_at),
   }));
+}
+
+/** Name and number of a version for display, or null when this workspace has no such version. */
+export async function promptVersionLabel(ctx: AuthContext, versionId: string): Promise<string | null> {
+  if (!isUuid(versionId)) return null;
+  const { rows } = await db().execute<{ name: string; version: number }>(sql`
+    select p.name, v.version from prompt_versions v join prompts p on p.id = v.prompt_id
+    where v.id = ${versionId}::uuid and p.project_id = any(${uuids(await readableProjectIds(ctx))})`);
+  return rows[0] ? `${rows[0].name}, version ${rows[0].version}` : null;
 }
 
 type UsageRow = {

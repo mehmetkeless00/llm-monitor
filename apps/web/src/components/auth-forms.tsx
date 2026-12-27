@@ -4,21 +4,16 @@ import { useActionState, useState, useTransition } from "react";
 import { demoLoginAction, loginAction, setupAction } from "@/server/actions/auth";
 import { Button } from "./ui/button";
 import { TextField } from "./ui/field";
-
-function FormError({ message }: { message?: string }) {
-  return (
-    <p role="alert" className={message ? "rounded-md bg-danger-soft px-3 py-2 text-sm text-danger" : "hidden"}>
-      {message}
-    </p>
-  );
-}
+import { FormError } from "./ui/form";
 
 export function LoginForm() {
+  // Controlled, because React clears a form after its action, also after a wrong password.
+  const [email, setEmail] = useState("");
   const [state, action, pending] = useActionState(loginAction, null);
   return (
     <form action={action} className="mt-6 grid gap-4">
       <FormError message={state && !state.ok ? state.message : undefined} />
-      <TextField label="Email" name="email" type="email" autoComplete="username" required />
+      <TextField label="Email" name="email" type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} required />
       <TextField label="Password" name="password" type="password" autoComplete="current-password" required />
       <Button type="submit" variant="primary" disabled={pending}>
         {pending ? "Signing in…" : "Sign in"}

@@ -13,7 +13,11 @@ export default defineConfig({
   workers: process.env.CI ? 2 : 1,
   retries: 0,
   reporter: [["list"]],
-  use: { baseURL: `http://localhost:${port}`, trace: "retain-on-failure", screenshot: "only-on-failure" },
+  use: {
+    // For a machine that has another Chromium build than the one this version of Playwright downloads.
+    launchOptions: { executablePath: process.env.E2E_CHROMIUM || undefined },
+    baseURL: `http://localhost:${port}`, trace: "retain-on-failure", screenshot: "only-on-failure",
+  },
   projects: [
     { name: "setup", testMatch: "setup.spec.ts" },
     { name: "desktop", testIgnore: ["setup.spec.ts", "mobile.spec.ts"], dependencies: ["setup"], use: { ...devices["Desktop Chrome"] } },

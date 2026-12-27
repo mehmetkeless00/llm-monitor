@@ -28,6 +28,8 @@ export const traceFilterSchema = z.object({
   tag: optionalText,
   userId: optionalText,
   sessionId: optionalText,
+  /** Traces with a span that was sent with this prompt version. */
+  promptVersionId: z.uuid().optional(),
   /** Part of the trace name or id. */
   search: optionalText,
   sort: z.enum(["time", "latency", "cost", "tokens"]).default("time"),
@@ -155,6 +157,7 @@ export async function listTraces(ctx: AuthContext, filter: TraceFilter = {}): Pr
       ${f.provider ? sql`and lower(s.provider) = lower(${f.provider})` : sql``}
       ${f.kind ? sql`and s.kind = ${f.kind}` : sql``})`);
   }
+  if (f.promptVersionId) where.push(sql`exists (select 1 from spans s where s.project_id = t.project_id and s.trace_id = t.id and s.prompt_version_id = ${f.promptVersionId}::uuid)`);
   const conditions = where.length ? sql`and ${sql.join(where, sql` and `)}` : sql``;
 
   let page: SQL;

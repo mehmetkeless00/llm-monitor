@@ -34,7 +34,7 @@ export function Panel({
 
 export function EmptyState({ title, children, action }: { title: string; children?: React.ReactNode; action?: React.ReactNode }) {
   return (
-    <div className="flex flex-col items-start gap-3 px-1 py-8 sm:px-6">
+    <div className="flex flex-col items-start gap-3 px-4 py-8 sm:px-6">
       <div className="max-w-prose">
         <p className="font-semibold">{title}</p>
         {children && <div className="mt-1 text-ink-2">{children}</div>}

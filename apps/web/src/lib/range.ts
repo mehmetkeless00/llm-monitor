@@ -9,10 +9,11 @@ export const RANGES = [
 export const DEFAULT_RANGE = "7d";
 
 const day = z.iso.date();
-type Params = Record<string, string | string[] | undefined>;
-const one = (params: Params, key: string) => {
+export type SearchParams = Record<string, string | string[] | undefined>;
+/** The first value of a search parameter, trimmed. Empty means absent. */
+export const one = (params: SearchParams, key: string, max = 200) => {
   const value = params[key];
-  return (Array.isArray(value) ? value[0] : value)?.trim().slice(0, 200) || undefined;
+  return (Array.isArray(value) ? value[0] : value)?.trim().slice(0, max) || undefined;
 };
 
 export type PageFilter = {
@@ -27,7 +28,7 @@ export type PageFilter = {
 };
 
 /** Reads filters from the address. Anything malformed falls back to the default instead of failing. */
-export function readFilter(params: Params, now = new Date()): PageFilter {
+export function readFilter(params: SearchParams, now = new Date()): PageFilter {
   const common = {
     projectId: one(params, "project"),
     model: one(params, "model"),
@@ -44,4 +45,16 @@ export function readFilter(params: Params, now = new Date()): PageFilter {
   }
   const preset = RANGES.find((r) => r.value === one(params, "range")) ?? RANGES.find((r) => r.value === DEFAULT_RANGE)!;
   return { ...common, from: new Date(now.getTime() - preset.hours * 3_600_000), to: now, range: preset.value };
+}
+
+/** The current address with some parameters changed. For links that keep the filters. */
+export function withParams(path: string, params: SearchParams, changes: Record<string, string | undefined>): string {
+  const next = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (key in changes) continue;
+    for (const item of Array.isArray(value) ? value : [value]) if (item) next.append(key, item);
+  }
+  for (const [key, value] of Object.entries(changes)) if (value) next.set(key, value);
+  const query = next.toString();
+  return query ? `${path}?${query}` : path;
 }

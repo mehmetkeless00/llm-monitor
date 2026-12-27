@@ -32,6 +32,9 @@ const LABELS: Record<Props["bucket"], Intl.DateTimeFormat> = {
   day: new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "short" }),
   month: new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", month: "short", year: "numeric" }),
 };
+/** Axis numbers are round, so "$1.50" stays but "4.00 s" becomes "4 s". */
+const axisLabel = (format: Format, value: number) =>
+  value === 0 ? "0" : format === "count" ? compact(value) : FORMATS[format](value).replace(/\.0+(?=\D|$)/, "").replace(/^(\$0\.\d\d)0+$/, "$1").replace(/(\.\d*[1-9])0+ s$/, "$1 s");
 const tick = { fill: "var(--ink-2)", fontSize: 11 };
 
 /** One measure over time, on one axis, with a table of the same numbers. */
@@ -39,6 +42,9 @@ export function TimeChart({ title, data, series, kind, format, bucket, height = 
   const [asTable, setAsTable] = useState(false);
   const show = FORMATS[format];
   const at = (value: string) => LABELS[bucket].format(new Date(value));
+
+  // An axis with an invented scale would look like a measurement of zero.
+  if (data.every((point) => series.every((s) => point[s.key] == null))) return <p className="text-ink-2">Nothing to draw: no value is known in this period.</p>;
 
   return (
     <figure className="min-w-0">
@@ -87,7 +93,7 @@ export function TimeChart({ title, data, series, kind, format, bucket, height = 
             <ComposedChart data={data} margin={{ top: 6, right: 8, bottom: 0, left: 0 }} accessibilityLayer={false}>
               <CartesianGrid vertical={false} stroke="var(--line)" />
               <XAxis dataKey="t" tickFormatter={at} tick={tick} tickLine={false} axisLine={{ stroke: "var(--line-strong)" }} minTickGap={36} />
-              <YAxis tickFormatter={(value: number) => (format === "count" ? compact(value) : show(value))} tick={tick} tickLine={false} axisLine={false} width={58} allowDecimals={format !== "count" && format !== "compact"} />
+              <YAxis tickFormatter={(value: number) => axisLabel(format, value)} tick={tick} tickLine={false} axisLine={false} width={58} allowDecimals={format !== "count" && format !== "compact"} />
               <Tooltip
                 isAnimationActive={false}
                 cursor={kind === "bar" ? { fill: "var(--sunken)" } : { stroke: "var(--line-strong)" }}

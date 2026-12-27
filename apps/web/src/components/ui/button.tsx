@@ -10,6 +10,8 @@ export const buttonStyles = cva(
         primary: "bg-ink text-surface hover:bg-ink/85",
         secondary: "border border-line-strong bg-surface text-ink hover:bg-sunken",
         ghost: "text-ink-2 hover:bg-sunken hover:text-ink",
+        // Colour is for what is broken, so a button that only opens a confirmation stays neutral.
+        remove: "border border-line-strong bg-surface text-ink hover:border-danger/40 hover:bg-danger-soft hover:text-danger",
         danger: "border border-danger/40 bg-surface text-danger hover:bg-danger-soft",
       },
       size: { sm: "h-8 px-2.5 text-xs", md: "h-9 px-3.5 text-sm", lg: "h-11 px-5 text-base", icon: "size-9" },

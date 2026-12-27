@@ -4,6 +4,7 @@ import { closeDb, db } from "@/server/db/client";
 import { environments, projects, prompts, promptVersions } from "@/server/db/schema";
 import { buildSpanTree } from "@/server/domain/span-tree";
 import { ingest } from "@/server/services/ingest";
+import { promptVersionLabel } from "@/server/services/prompts";
 import { getSpanPayload, getTrace, listTraces, traceFilterOptions, type TraceFilter } from "@/server/services/traces";
 import { createTenant } from "./helpers";
 
@@ -140,6 +141,22 @@ describe("getTrace", () => {
     const many = await getTrace(t.ctx, t.project.id, "many");
     expect(many.spans).toHaveLength(1000);
     expect(many).toMatchObject({ spansTruncated: true, trace: { spanCount: 1100 } });
+  });
+});
+
+describe("prompt versions", () => {
+  it("finds the traces of one version, and names it only inside its workspace", async () => {
+    const [prompt] = await db().insert(prompts).values({ projectId: t.project.id, name: "Answer", slug: "answer-filter" }).returning();
+    const [version] = await db().insert(promptVersions).values({ promptId: prompt!.id, version: 1, messages: [] }).returning();
+    const id = version!.id;
+    await ingest(t.key, [event("trace", { id: "with-prompt", name: "n", startedAt: at(40) }), event("span", { id: "wp", traceId: "with-prompt", kind: "llm", promptVersionId: id })]);
+    // A foreign key can name the id of this version, but gains nothing from it.
+    const stranger = await createTenant();
+    await ingest(stranger.key, [event("trace", { id: "foreign", name: "n" }), event("span", { id: "f", traceId: "foreign", kind: "llm", promptVersionId: id })]);
+    expect(await ids({ promptVersionId: id })).toEqual(["with-prompt"]);
+    expect(await promptVersionLabel(t.ctx, id)).toBe("Answer, version 1");
+    expect(await promptVersionLabel(stranger.ctx, id)).toBeNull();
+    expect(await promptVersionLabel(t.ctx, "nonsense")).toBeNull();
   });
 });
 

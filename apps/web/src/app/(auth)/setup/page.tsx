@@ -13,8 +13,8 @@ export default async function SetupPage() {
       <h1 className="text-2xl font-semibold tracking-tight">Create your workspace</h1>
       {state === "locked" ? (
         <p className="mt-2 text-ink-2">
-          This instance is reachable from outside this computer, so setup is closed. Set <code className="font-mono text-xs">SETUP_TOKEN</code> on
-          the server, restart it, and enter the same value here.
+          Setup is closed because <code className="font-mono text-xs">SETUP_TOKEN</code> is not set. Set it on the server (at least 16 characters),
+          restart, and enter the same value here.
         </p>
       ) : (
         <SetupForm needsToken={state === "needs_token"} />

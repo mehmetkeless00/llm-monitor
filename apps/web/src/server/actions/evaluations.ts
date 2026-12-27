@@ -1,5 +1,6 @@
 "use server";
 
+import { plural } from "@/lib/format";
 import { requireUser } from "../auth/current";
 import { runAction } from "../lib/action";
 import { AppError } from "../lib/errors";
@@ -32,7 +33,7 @@ async function readAnswers(datasetId: string, text: string): Promise<Record<stri
     ids.push(...page.items.map(({ id }) => id));
     total = page.total;
   }
-  if (value.length !== ids.length) throw new AppError("invalid_request", `The list has ${value.length} answers, but the dataset has ${ids.length} items. Use null for a missing answer.`);
+  if (value.length !== ids.length) throw new AppError("invalid_request", `The list has ${plural(value.length, "answer")}, but the dataset has ${plural(ids.length, "item")}. Use null for a missing answer.`);
   return Object.fromEntries(value.flatMap((answer, i) => (answer === null ? [] : [[ids[i]!, toText(answer)]])));
 }
 

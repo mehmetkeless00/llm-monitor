@@ -9,7 +9,11 @@ import { Button } from "./ui/button";
 export type FilterOption = { value: string; label: string };
 export type FilterSelect = { param: string; label: string; all: string; options: FilterOption[] };
 
-const control = "h-8 max-w-52 rounded-md border border-line-strong bg-surface px-2 text-xs max-sm:h-10 max-sm:text-base";
+const control = "h-8 max-w-52 rounded-md border border-line-strong bg-surface px-2 text-xs max-sm:h-10 max-sm:w-[calc(50%-0.25rem)] max-sm:text-base";
+
+/** Parts of the address that say how to look, not what to look at. "Clear" leaves them. */
+const VIEW = ["section", "sort", "dir"];
+const POSITION = ["cursor", "page"];
 
 /** Filters live in the address, so a view can be shared and the back button works. */
 export function useFilterParams() {
@@ -20,24 +24,28 @@ export function useFilterParams() {
   const update = (changes: Record<string, string | undefined>) => {
     const next = new URLSearchParams(params);
     // A page position means nothing once the filter changes.
-    for (const key of ["cursor", "page"]) next.delete(key);
+    for (const key of POSITION) next.delete(key);
     for (const [key, value] of Object.entries(changes)) {
       if (value) next.set(key, value);
       else next.delete(key);
     }
     start(() => router.push(`${pathname}?${next}`, { scroll: false }));
   };
-  return { params, update, pending, clear: () => start(() => router.push(pathname, { scroll: false })) };
+  const clear = () => {
+    const kept = new URLSearchParams([...params].filter(([key]) => VIEW.includes(key)));
+    start(() => router.push(kept.size ? `${pathname}?${kept}` : pathname, { scroll: false }));
+  };
+  return { params, update, pending, clear };
 }
 
 export function FilterBar({ selects, range = true, children }: { selects: FilterSelect[]; range?: boolean; children?: React.ReactNode }) {
   const { params, update, pending, clear } = useFilterParams();
   const custom = Boolean(params.get("from") && params.get("to"));
   const [picking, setPicking] = useState(custom);
-  const active = [...params.keys()].some((key) => !["sort", "dir"].includes(key));
+  const active = [...params.keys()].some((key) => ![...VIEW, ...POSITION].includes(key));
 
   return (
-    <div role="group" aria-label="Filters" className={cn("flex flex-wrap items-center gap-2 transition-opacity", pending && "opacity-60")} aria-busy={pending}>
+    <div role="group" aria-label="Filters" className={cn("flex flex-wrap items-center gap-2 transition-opacity max-sm:w-full", pending && "opacity-60")} aria-busy={pending}>
       {children}
       {range && (
         <select
@@ -61,7 +69,7 @@ export function FilterBar({ selects, range = true, children }: { selects: Filter
       {range && picking && (
         <form
           key={`${params.get("from")}-${params.get("to")}`}
-          className="flex flex-wrap items-center gap-2"
+          className="flex flex-wrap items-center gap-2 max-sm:w-full"
           onSubmit={(event) => {
             event.preventDefault();
             const form = new FormData(event.currentTarget);

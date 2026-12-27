@@ -5,34 +5,37 @@ import { useState, useTransition } from "react";
 import { toast } from "sonner";
 import type { ActionResult } from "@/lib/action-result";
 
+type Failure = { message?: string; fields: Record<string, string> };
+const NONE: Failure = { fields: {} };
+
 /**
- * Runs a server action, refreshes the page data and reports the outcome.
- * Field errors come back so a form can show them next to the right input.
+ * Runs a server action, refreshes the page data and reports the outcome. A form passes
+ * `inline` and shows `message` and `fields` itself, next to what has to be corrected.
+ * `refresh: false` leaves the page alone until the caller calls `refresh`.
  */
 export function useAction() {
   const router = useRouter();
   const [pending, start] = useTransition();
-  const [fields, setFields] = useState<Record<string, string>>({});
+  const [failure, setFailure] = useState(NONE);
 
-  function run<T>(action: () => Promise<ActionResult<T>>, options: { success?: string; onSuccess?: (data: T) => void } = {}) {
+  function run<T>(action: () => Promise<ActionResult<T>>, options: { success?: string | ((data: T) => string); inline?: boolean; refresh?: boolean; onSuccess?: (data: T) => void } = {}) {
     start(async () => {
-      setFields({});
       let result: ActionResult<T>;
       try {
         result = await action();
       } catch {
-        toast.error("Could not reach the server. Nothing was changed.");
-        return;
+        result = { ok: false, message: "Could not reach the server. Check whether the change was made before trying again." };
       }
       if (!result.ok) {
-        setFields(result.fields ?? {});
-        toast.error(result.message);
+        setFailure({ message: result.message, fields: result.fields ?? {} });
+        if (!options.inline) toast.error(result.message);
         return;
       }
-      if (options.success) toast.success(options.success);
+      setFailure(NONE);
+      if (options.success) toast.success(typeof options.success === "function" ? options.success(result.data) : options.success);
       options.onSuccess?.(result.data);
-      router.refresh();
+      if (options.refresh !== false) router.refresh();
     });
   }
-  return { run, pending, fields };
+  return { run, pending, refresh: () => router.refresh(), ...failure, reset: () => setFailure(NONE) };
 }

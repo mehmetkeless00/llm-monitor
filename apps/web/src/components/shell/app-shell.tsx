@@ -63,9 +63,9 @@ export function AppShell({ user, workspace, children }: Props) {
 
       <div className="min-w-0">
         {workspace.isDemo && (
-          <p className="border-b bg-warn-soft px-4 py-1.5 text-center text-xs text-warn" data-testid="demo-banner">
+          <section aria-label="About this workspace" className="border-b bg-warn-soft px-4 py-1.5 text-center text-xs text-warn" data-testid="demo-banner">
             Demo workspace. Every trace, cost and score here is synthetic.
-          </p>
+          </section>
         )}
         <main id="main" tabIndex={-1} className="mx-auto w-full max-w-[90rem] px-4 py-6 outline-none sm:px-6 lg:px-8">
           {children}
@@ -101,7 +101,7 @@ function Sidebar({ user, workspace, onNavigate, onSearch }: Omit<Props, "childre
       <nav aria-label="Main" className="mt-5 grid gap-5">
         {NAV.map((group) => (
           <div key={group.label}>
-            <h2 className="px-2 pb-1 text-xs text-ink-3">{group.label}</h2>
+            <h2 className="px-2 pb-1 text-xs text-ink-2">{group.label}</h2>
             <ul>
               {group.items.map(({ href, label, icon: Icon }) => {
                 const active = pathname === href || pathname.startsWith(`${href}/`);

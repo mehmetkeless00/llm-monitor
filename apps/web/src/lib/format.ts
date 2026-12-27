@@ -16,7 +16,7 @@ export function usd(value: number | null | undefined): string {
   if (size === 0) return "$0";
   if (size < 0.000001) return "<$0.000001";
   const digits = size >= 1 ? 2 : size >= 0.01 ? 3 : 6;
-  return `$${value.toLocaleString("en-US", { minimumFractionDigits: Math.min(digits, 2), maximumFractionDigits: digits })}`;
+  return `$${value.toLocaleString("en-US", { minimumFractionDigits: digits === 3 ? 3 : 2, maximumFractionDigits: digits })}`;
 }
 
 export function duration(ms: number | null | undefined): string {
@@ -24,7 +24,7 @@ export function duration(ms: number | null | undefined): string {
   if (ms < 1000) return `${Math.round(ms)} ms`;
   if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)} s`;
   const seconds = Math.round(ms / 1000);
-  return `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+  return seconds % 60 ? `${Math.floor(seconds / 60)} min ${seconds % 60} s` : `${seconds / 60} min`;
 }
 
 export function percent(ratio: number | null | undefined, digits = 1): string {
@@ -42,3 +42,17 @@ const day = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "2-digit", 
 export const dateTime = (value: Date | string | null | undefined) =>
   value == null ? MISSING : `${stamp.format(new Date(value)).replace(",", "")} UTC`;
 export const date = (value: Date | string | null | undefined) => (value == null ? MISSING : day.format(new Date(value)));
+
+/** A score or pass mark from 0 to 1. */
+export const score = (value: number | null | undefined) => (value == null ? MISSING : String(Number(value.toFixed(3))));
+
+export const plural = (n: number, one: string, many = `${one}s`) => `${whole.format(n)} ${n === 1 ? one : many}`;
+
+/** Text for a JSON value: strings as they are, everything else as JSON. */
+export const jsonText = (value: unknown, indent?: number): string => (typeof value === "string" ? value : (JSON.stringify(value, null, indent) ?? ""));
+
+/** For one line in a table. */
+export function preview(value: unknown, max = 160): string {
+  const text = jsonText(value).replace(/\s+/g, " ").trim();
+  return text.length > max ? `${text.slice(0, max)}…` : text;
+}

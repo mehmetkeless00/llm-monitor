@@ -98,6 +98,10 @@
 }
 
 @layer base {
+  /* A grid without columns would grow to its longest word. Any grid-cols-* utility wins over this. */
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
   * {
     border-color: var(--line);
   }
