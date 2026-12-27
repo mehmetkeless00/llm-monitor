@@ -5,7 +5,7 @@ const config = [
   ...next,
   ...typescript,
   {
-    ignores: [".next/**", "node_modules/**", "next-env.d.ts", "playwright-report/**", "test-results/**"],
+    ignores: [".next/**", "node_modules/**", "next-env.d.ts", "playwright-report/**", "test-results/**", "dist/**"],
   },
   {
     // Client code must never reach the database or server secrets.

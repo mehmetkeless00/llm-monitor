@@ -13,7 +13,7 @@
     "typecheck": "next typegen && tsc --noEmit",
     "test:unit": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
-    "test:e2e": "playwright test",
+    "test:e2e": "next build && playwright test",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx --env-file-if-exists=../../.env --conditions=react-server scripts/migrate.ts",
     "db:seed": "tsx --env-file-if-exists=../../.env --conditions=react-server scripts/seed.ts"
