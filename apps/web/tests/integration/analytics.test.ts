@@ -44,7 +44,8 @@ describe("overview", () => {
     expect(current.errorRate).toBeCloseTo(1 / 6);
     // Sorted: 50 100 200 300 400 1000.
     expect(current.latencyP50Ms).toBe(250);
-    expect(current.latencyP95Ms).toBe(850);
+    // Interpolated, so the last digit depends on the processor.
+    expect(current.latencyP95Ms).toBeCloseTo(850);
     expect(current.latencyP99Ms).toBeCloseTo(970);
     expect(current.latencyAvgMs).toBeCloseTo(2050 / 6);
     expect(previous).toMatchObject({ calls: 1, costUsd: 2, from: new Date("2026-03-08T00:00:00Z"), to: new Date(range.from) });
