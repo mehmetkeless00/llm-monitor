@@ -10,6 +10,7 @@ import { authenticateRequest, countEvents, ingest } from "@/server/services/inge
 /** OTLP/HTTP trace receiver, JSON encoding. Point an exporter at `/api/v1/otlp`. */
 export const POST = route("otlp", async (request, _, lease) => {
   const context = await authenticateRequest(request);
+  lease.owner = context.orgId;
   if (/protobuf/i.test(request.headers.get("content-type") ?? "")) {
     throw new AppError(
       "unsupported_media_type",

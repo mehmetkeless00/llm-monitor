@@ -188,12 +188,31 @@ describe("one request cannot stop the server", () => {
     leases[3]!.release();
     leases[3]!.release();
 
-    const [full, next] = [new BodyLease(), new BodyLease()];
-    full.hold(127_000_000);
+    const next = new BodyLease();
+    const full = ["a", "b", "c", "d"].map((owner) => Object.assign(new BodyLease(), { owner }));
+    for (const lease of full) lease.hold(31_750_000);
     expect(() => next.hold(2_000_000)).toThrow(expect.objectContaining({ code: "unavailable" }));
-    full.release();
+    for (const lease of full) lease.release();
     next.hold(2_000_000);
     next.release();
+  });
+
+  it("second audit: one workspace cannot use up the budget, and workspaces take turns", async () => {
+    const lease = (owner: string) => Object.assign(new BodyLease(), { owner });
+    const [first, second, other] = [lease("a"), lease("a"), lease("b")];
+    first.hold(30_000_000);
+    expect(() => second.hold(3_000_000)).toThrow(expect.objectContaining({ code: "unavailable" }));
+    other.hold(30_000_000);
+    first.release();
+    second.hold(30_000_000);
+    second.release();
+    other.release();
+
+    // Each needs the whole budget, so they go one by one.
+    const line = [lease("a"), lease("a"), lease("a"), lease("b")];
+    const order: number[] = [];
+    await Promise.all(line.map((entry, i) => entry.startWork(0, 900_000).then(() => (order.push(i), entry.release()))));
+    expect(order).toEqual([0, 1, 3, 2]);
   });
 
   it("second audit: values are counted without being misled by strings", () => {

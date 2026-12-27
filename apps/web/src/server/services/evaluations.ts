@@ -26,6 +26,7 @@ import { renderPrompt } from "../domain/prompt";
 import { redactString } from "../domain/redaction";
 import { env } from "../lib/env";
 import { AppError, notFound } from "../lib/errors";
+import { FairLine } from "../lib/fair-line";
 import { safeError } from "../lib/http";
 import { logger } from "../lib/logger";
 import { rateLimit } from "../lib/rate-limit";
@@ -165,24 +166,14 @@ type Plan = {
 };
 
 type Clock = { ms: number };
-/** Who waits, by workspace. The first workspace is next. */
-const line = new Map<string, (() => void)[]>();
+const line = new FairLine<() => void>();
 let working = false;
 
 function nextInLine(finished: string): void {
-  // To the end only now: whoever arrived during the turn goes first.
-  const more = line.get(finished);
-  if (more) {
-    line.delete(finished);
-    line.set(finished, more);
-  }
-  const first = line.entries().next().value;
-  working = first !== undefined;
-  if (!first) return;
-  const [orgId, waiting] = first;
-  const start = waiting.shift()!;
-  if (!waiting.length) line.delete(orgId);
-  start();
+  line.toEnd(finished);
+  const next = line.take();
+  working = next !== undefined;
+  next?.entry();
 }
 
 /**
@@ -192,15 +183,10 @@ function nextInLine(finished: string): void {
  */
 async function scoringTurn<T>(orgId: string, work: (clock: Clock) => T | Promise<T>): Promise<T> {
   if (working) {
-    const mine = line.get(orgId) ?? [];
-    const all = [...line.values()].reduce((sum, { length }) => sum + length, 0);
-    if (mine.length >= MAX_WAITING_PER_WORKSPACE || all >= MAX_WAITING) {
+    if (line.count(orgId) >= MAX_WAITING_PER_WORKSPACE || line.size >= MAX_WAITING) {
       throw new AppError("unavailable", "Too many evaluations are running. Try again in a moment.", { headers: { "retry-after": "5" } });
     }
-    await new Promise<void>((resolve) => {
-      mine.push(resolve);
-      line.set(orgId, mine);
-    });
+    await new Promise<void>((resolve) => line.add(orgId, resolve));
   }
   // Set before any await, also by `nextInLine`, so nobody can slip in between.
   working = true;

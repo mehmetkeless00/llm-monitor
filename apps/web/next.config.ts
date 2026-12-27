@@ -14,8 +14,10 @@ const config: NextConfig = {
   poweredByHeader: false,
   reactStrictMode: true,
   experimental: {
-    // Dataset imports and pasted answers, see MAX_UPLOAD_BYTES. Quotes grow when they are encoded.
-    serverActions: { bodySizeLimit: "9mb" },
+    // src/proxy.ts checks the same limit before the body is read. Larger forms go through /api/app.
+    serverActions: { bodySizeLimit: "128kb" },
+    // Next.js keeps a copy of the body while src/proxy.ts decides. It refuses anything larger.
+    proxyClientMaxBodySize: "128kb",
     // The cache on disk grew to 500 MB within hours.
     turbopackFileSystemCacheForDev: false,
   },

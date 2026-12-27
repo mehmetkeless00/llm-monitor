@@ -3,10 +3,10 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import type { Json, JsonObject } from "@/server/db/schema";
-import { createDatasetAction, deleteDatasetAction, deleteItemAction, importItemsAction, saveItemAction, updateDatasetAction } from "@/server/actions/datasets";
+import { createDatasetAction, deleteDatasetAction, deleteItemAction, updateDatasetAction } from "@/server/actions/datasets";
 import { plural } from "@/lib/format";
 import { readField, showField } from "@/lib/json-field";
-import { MAX_UPLOAD_BYTES, TOO_LARGE, tooLarge } from "@/lib/upload";
+import { MAX_UPLOAD_BYTES, sendLargeForm, TOO_LARGE, tooLarge } from "@/lib/upload";
 import { Button } from "../ui/button";
 import { ConfirmButton } from "../ui/confirm";
 import { Dialog } from "../ui/dialog";
@@ -105,7 +105,7 @@ export function ItemDialog({ datasetId, item }: { datasetId: string; item?: Edit
     if (Object.keys(problems).length || "error" in input || "error" in expected || "error" in metadata) return;
     run(
       () =>
-        saveItemAction(datasetId, item?.id ?? null, {
+        sendLargeForm("dataset-item-save", datasetId, item?.id ?? null, {
           input: input.value, expected: values.expected.trim() ? expected.value : null, recordedOutput: values.recordedOutput || null, metadata: metadata.value as JsonObject,
         }),
       { inline: true, success: item ? "Item saved" : "Item added", onSuccess: () => setOpen(false) },
@@ -185,7 +185,7 @@ export function ImportItems({ datasetId }: { datasetId: string }) {
         pending={pending}
         fields={problem ? { json: problem } : {}}
         onCancel={() => setOpen(false)}
-        action={() => !tooLarge(text) && run(() => importItemsAction(datasetId, text), { inline: true, success: ({ added }) => `${plural(added, "item")} imported`, onSuccess: () => setOpen(false) })}
+        action={() => !tooLarge(text) && run(() => sendLargeForm("dataset-import", datasetId, text), { inline: true, success: ({ added }) => `${plural(added, "item")} imported`, onSuccess: () => setOpen(false) })}
       >
         <Field label="File" error={fileProblem}>
           {(control) => (

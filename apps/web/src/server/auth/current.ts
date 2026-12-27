@@ -5,11 +5,11 @@ import { cache } from "react";
 import { forwardedIp } from "../lib/client-ip";
 import { env } from "../lib/env";
 import type { AuthContext } from "./context";
+import { sessionCookie } from "./cookie-names";
 import { deleteSession, readSession } from "./sessions";
 
 const isHttps = () => env().APP_URL.startsWith("https://");
-/** `__Host-` pins the cookie to this exact origin; browsers accept it on HTTPS only. */
-const cookieName = () => (isHttps() ? "__Host-llm_monitor_session" : "llm_monitor_session");
+const cookieName = sessionCookie;
 const deviceCookieName = () => (isHttps() ? "__Host-llm_monitor_device" : "llm_monitor_device");
 const cookieOptions = () => ({ httpOnly: true, secure: isHttps(), sameSite: "lax", path: "/" }) as const;
 

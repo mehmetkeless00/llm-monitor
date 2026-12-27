@@ -20,9 +20,14 @@
 	request_body @public {
 		max_size 64KB
 	}
-	# Dataset imports are the largest requests, see serverActions.bodySizeLimit.
-	request_body {
+	# Telemetry and dataset imports.
+	@api path /api/*
+	request_body @api {
 		max_size 10MB
+	}
+	@pages not path /api/* /login /setup
+	request_body @pages {
+		max_size 256KB
 	}
 
 	# Caddy replaces X-Forwarded-For sent by a client, which TRUST_PROXY=true relies on.

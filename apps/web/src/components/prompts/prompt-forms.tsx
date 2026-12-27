@@ -3,7 +3,8 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import type { PromptMessage } from "@/server/db/schema";
-import { archiveVersionAction, createPromptAction, createVersionAction, publishVersionAction, updateDraftAction, updatePromptAction } from "@/server/actions/prompts";
+import { archiveVersionAction, publishVersionAction, updatePromptAction } from "@/server/actions/prompts";
+import { sendLargeForm } from "@/lib/upload";
 import { Button } from "../ui/button";
 import { ConfirmButton } from "../ui/confirm";
 import { Dialog } from "../ui/dialog";
@@ -38,7 +39,7 @@ export function NewPrompt({ projects, projectId }: { projects: { id: string; nam
       action={() =>
         run(
           () =>
-            createPromptAction(values.projectId, {
+            sendLargeForm("prompt-create", values.projectId, {
               name: values.name, slug: values.slug.trim() || undefined, description: values.description, tags: tagList(values.tags), messages: plainMessages(messages),
             }),
           { inline: true, success: "Prompt created as a draft", onSuccess: ({ id }) => router.push(`/prompts/${id}`) },
@@ -131,7 +132,7 @@ export function VersionPanel({ promptId, version, published, canWrite }: { promp
         message={rest(message, fields)}
         onCancel={() => setMode("read")}
         action={() =>
-          run(() => (mode === "edit" ? updateDraftAction(version.id, input) : createVersionAction(promptId, input)), {
+          run(() => (mode === "edit" ? sendLargeForm("prompt-draft-update", version.id, input) : sendLargeForm("prompt-version-create", promptId, input)), {
             inline: true,
             success: mode === "edit" ? "Draft saved" : "New draft created",
             onSuccess: (saved) => {

@@ -5,6 +5,7 @@ import { authenticateRequest, countEvents, ingest, ingestRequestSchema } from "@
 
 export const POST = route("ingest", async (request, _, lease) => {
   const context = await authenticateRequest(request);
+  lease.owner = context.orgId;
   const { events } = ingestRequestSchema.parse(await readJson(request, lease, env().INGEST_MAX_BODY_BYTES));
   await countEvents(context, events.length);
   return NextResponse.json(await ingest(context, events));

@@ -7,6 +7,7 @@ import { authenticateRequest } from "@/server/services/ingest";
 
 export const POST = route("evaluations.submit", async (request, _, lease) => {
   const key = await authenticateRequest(request);
+  lease.owner = key.orgId;
   // Scoring a dataset costs far more CPU than storing a batch.
   await rateLimit(`api:evaluate:${key.apiKeyId}`, 30, 60);
   const input = await readJson(request, lease, env().INGEST_MAX_BODY_BYTES, MAX_INPUT_VALUES);

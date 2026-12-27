@@ -6,6 +6,7 @@ import { requireProject, type ApiKeyContext, type AuthContext } from "../auth/co
 import { db, type Executor } from "../db/client";
 import { datasetItems, datasets, spanPayloads, spans, type Json, type JsonObject } from "../db/schema";
 import { cleanJson, cleanString, TOO_DEEP } from "../domain/payload";
+import { countValues } from "../lib/body-budget";
 import { AppError, notFound } from "../lib/errors";
 import { recordAudit } from "./audit";
 import { isUniqueViolation, ownedDataset } from "./owned";
@@ -20,6 +21,8 @@ export const MAX_DATASET_ITEMS = 1_000;
 export const MAX_DATASET_BYTES = 10_000_000;
 /** Characters of JSON text accepted by `importItems`. */
 export const MAX_IMPORT_CHARS = 4_000_000;
+/** Objects, list entries and fields. Many tiny ones need far more memory than their text. */
+const MAX_IMPORT_VALUES = 200_000;
 /** Characters of one input, expected answer or recorded answer. */
 export const MAX_VALUE_CHARS = 100_000;
 
@@ -222,6 +225,7 @@ const importSchema = z
 export async function importItems(ctx: AuthContext, datasetId: string, json: string): Promise<{ added: number }> {
   const { id } = await ownedDataset(ctx, datasetId, "write");
   if (json.length > MAX_IMPORT_CHARS) throw new AppError("payload_too_large", `Import at most ${MAX_IMPORT_CHARS / 1_000_000} million characters at a time.`);
+  if (countValues(Buffer.from(json), MAX_IMPORT_VALUES) > MAX_IMPORT_VALUES) throw new AppError("payload_too_large", `Import at most ${MAX_IMPORT_VALUES} values at a time.`);
   let value: unknown;
   try {
     value = JSON.parse(json);

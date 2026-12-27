@@ -1,7 +1,44 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { sessionCookie } from "./server/auth/cookie-names";
+import { readSession } from "./server/auth/sessions";
+import { rateLimit } from "./server/lib/rate-limit";
+
+/** Enough for signing in and setup. */
+const MAX_ANONYMOUS_BYTES = 16_000;
+/** Same as `serverActions.bodySizeLimit`. Larger forms go through `/api/app`. */
+const MAX_ACTION_BYTES = 128 * 1024;
+const refuse = (status: number, text: string) => new NextResponse(text, { status, headers: { "cache-control": "no-store" } });
+
+/**
+ * Next.js turns the body of a Server Action into objects before our code runs, on any
+ * path and also for strangers, and a few megabytes can become hundreds. So the size is
+ * checked here, from the header, before anything is read.
+ */
+async function refuseBody(request: NextRequest): Promise<NextResponse | null> {
+  if (request.method === "GET" || request.method === "HEAD") return null;
+  // Only reached with the marks of an action, see `matcher`. No action lives there.
+  const { pathname } = request.nextUrl;
+  if (pathname.startsWith("/api/")) return NextResponse.json({ error: { code: "unsupported_media_type", message: "Send the body as application/json." } }, { status: 415, headers: { "cache-control": "no-store" } });
+  if (/^\/_next\/|\.(ico|svg)$/.test(pathname)) return refuse(404, "Not found");
+  const length = request.headers.get("content-length");
+  if (length === null || !/^\d+$/.test(length)) return refuse(411, "Send the length of the body.");
+  if (Number(length) <= MAX_ANONYMOUS_BYTES) return null;
+  if (Number(length) > MAX_ACTION_BYTES) return refuse(413, "The body is too large.");
+  const token = request.cookies.get(sessionCookie())?.value;
+  const user = token ? await readSession(token) : null;
+  if (!user) return refuse(413, "The body is too large.");
+  try {
+    await rateLimit(`large-action:${user.userId}`, 30, 60);
+    return null;
+  } catch {
+    return refuse(429, "Too many large forms. Try again in a minute.");
+  }
+}
 
 /** Security headers for pages. Next.js reads the nonce from the request's CSP header. */
-export function proxy(request: NextRequest) {
+export async function proxy(request: NextRequest) {
+  const refused = await refuseBody(request);
+  if (refused) return refused;
   const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("base64");
   const dev = process.env.NODE_ENV === "development";
   const https = process.env.APP_URL?.startsWith("https://");
@@ -30,5 +67,10 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: [{ source: "/((?!api/|_next/static|_next/image|favicon.ico|icon.svg).*)" }],
+  matcher: [
+    { source: "/((?!api/|_next/static|_next/image|favicon.ico|icon.svg).*)" },
+    // Next.js answers unknown addresses with a page, and pages accept actions.
+    { source: "/:path*", has: [{ type: "header", key: "next-action" }] },
+    { source: "/:path*", has: [{ type: "header", key: "content-type", value: "(?:multipart/form-data|application/x-www-form-urlencoded).*" }] },
+  ],
 };

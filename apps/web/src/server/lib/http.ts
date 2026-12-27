@@ -85,11 +85,17 @@ export async function readJson(request: Request, lease: BodyLease, maxBytes: num
 
   const chunks: Uint8Array[] = [];
   let size = 0;
-  for await (const chunk of request.body as unknown as AsyncIterable<Uint8Array>) {
-    size += chunk.byteLength;
-    if (size > maxBytes) throw tooLarge();
-    lease.hold(chunk.byteLength);
-    chunks.push(chunk);
+  try {
+    for await (const chunk of request.body as unknown as AsyncIterable<Uint8Array>) {
+      size += chunk.byteLength;
+      if (size > maxBytes) throw tooLarge();
+      lease.hold(chunk.byteLength);
+      chunks.push(chunk);
+    }
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    // The client went away, or compressed data was broken.
+    throw new AppError("invalid_request", "The body could not be read to its end.");
   }
   const body = Buffer.concat(chunks);
   const values = countValues(body, maxValues);

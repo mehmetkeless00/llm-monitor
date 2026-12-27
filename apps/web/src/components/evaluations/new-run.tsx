@@ -3,9 +3,8 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import type { EvaluatorMeta } from "@/server/domain/evaluators/metadata";
-import { createRunAction } from "@/server/actions/evaluations";
 import { plural } from "@/lib/format";
-import { TOO_LARGE, tooLarge } from "@/lib/upload";
+import { sendLargeForm, TOO_LARGE, tooLarge } from "@/lib/upload";
 import { SelectField, TextArea, TextField } from "../ui/field";
 import { Form } from "../ui/form";
 import { useAction } from "../ui/use-action";
@@ -54,7 +53,7 @@ export function NewRun({
     const label = { provider: values.provider.trim() || undefined, model: values.model.trim() || undefined };
     run(
       () =>
-        createRunAction({
+        sendLargeForm("evaluation-create", {
           datasetId: values.datasetId, name: values.name.trim() || undefined, evaluators, passThreshold: values.passThreshold.trim() === "" ? Number.NaN : Number(values.passThreshold),
           target: values.source === "provider" ? { source: "provider", provider: values.provider, model: values.model, promptVersionId: version?.versionId ?? "" } : { source: values.source, ...label },
           answers: values.source === "submitted" ? values.answers : undefined,

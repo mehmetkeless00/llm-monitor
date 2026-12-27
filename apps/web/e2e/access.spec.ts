@@ -87,3 +87,15 @@ test("security headers are set and scripts need the nonce", async ({ request }) 
   expect(headers["x-content-type-options"]).toBe("nosniff");
   expect(headers["x-powered-by"]).toBeUndefined();
 });
+
+test("large form bodies are refused before they are read", async ({ playwright, baseURL }) => {
+  const anonymous = await playwright.request.newContext({ baseURL, storageState: { cookies: [], origins: [] } });
+  const post = (path: string, size: number, headers: Record<string, string>) => anonymous.post(path, { data: "x".repeat(size), headers }).then((response) => response.status());
+  const action = { "next-action": "0".repeat(42), "content-type": "text/plain;charset=UTF-8" };
+  const form = { "content-type": "multipart/form-data; boundary=x" };
+  for (const path of ["/", "/login", "/traces", "/no-such-page"]) for (const headers of [action, form]) expect(await post(path, 20_000, headers), path).toBe(413);
+  // Next.js would answer these with a page too, and read the body for it.
+  for (const path of ["/_next/static/x", "/favicon.ico"]) for (const headers of [action, form]) expect(await post(path, 20_000, headers), path).toBe(404);
+  for (const headers of [action, form]) expect(await post("/api/unknown", 20_000, headers)).toBe(415);
+  await anonymous.dispose();
+});
