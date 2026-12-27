@@ -7,6 +7,7 @@ import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { login } from "@/server/auth/accounts";
 import { closeDb, db } from "@/server/db/client";
+import { BodyLease, countValues } from "@/server/lib/body-budget";
 import { createDataset, getDataset, importItems, updateItem } from "@/server/services/datasets";
 import { createRun, submitEvaluation } from "@/server/services/evaluations";
 import { ingest } from "@/server/services/ingest";
@@ -157,6 +158,49 @@ describe("one request cannot stop the server", () => {
     const { items, total } = await getDataset(t.ctx, id, { limit: 1 });
     expect(total).toBe(105);
     await expect(updateItem(t.ctx, id, items[0]!.id, { input: big, expected: big })).rejects.toMatchObject({ code: "conflict" });
+  });
+
+  it("second audit: a small body cannot become a huge number of objects", async () => {
+    const body = { resourceSpans: Array.from({ length: 450_000 }, () => ({})) };
+    expect((await otlp(body, t)).status).toBe(413);
+    const evaluators = Array.from({ length: 60_000 }, () => ({})) as never;
+    const datasetId = randomUUID();
+    await expect(submitEvaluation(t.key, { datasetId, evaluators, outputs: [] })).rejects.toMatchObject({ code: "payload_too_large" });
+    const set = await createDataset(t.ctx, t.project.id, { name: randomUUID() });
+    await expect(createRun(t.ctx, { datasetId: set.id, target: { source: "recorded" }, evaluators })).rejects.toMatchObject({ code: "payload_too_large" });
+  });
+
+  it("second audit: bodies share a budget, and waiting ones go on when others finish", async () => {
+    const leases = Array.from({ length: 4 }, () => new BodyLease());
+    const started: number[] = [];
+    // Each is worth 40% of the budget, the last one more than all of it.
+    const work = leases.map((lease, i) => lease.startWork(0, i === 3 ? 900_000 : 320_000).then(() => started.push(i)));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(started).toEqual([0, 1]);
+    leases[0]!.release();
+    await work[2];
+    expect(started).toEqual([0, 1, 2]);
+    leases[1]!.release();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(started).toHaveLength(3);
+    leases[2]!.release();
+    await work[3];
+    leases[3]!.release();
+    leases[3]!.release();
+
+    const [full, next] = [new BodyLease(), new BodyLease()];
+    full.hold(127_000_000);
+    expect(() => next.hold(2_000_000)).toThrow(expect.objectContaining({ code: "unavailable" }));
+    full.release();
+    next.hold(2_000_000);
+    next.release();
+  });
+
+  it("second audit: values are counted without being misled by strings", () => {
+    const count = (text: string, max = 100) => countValues(Buffer.from(text), max);
+    expect(count('{"a":"x,{[,\\\\\\",,","b":[1,2]}')).toBe(5);
+    expect(count('"\\\\"')).toBe(1);
+    expect(count(`[${"{},".repeat(1_000)}{}]`, 50)).toBe(51);
   });
 
   it("second audit: workspaces take turns", async () => {

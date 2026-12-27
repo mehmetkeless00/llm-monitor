@@ -21,7 +21,7 @@ import {
 } from "../db/schema";
 import { calculateCost, fromUnits, selectPrice, toUnits, type Price } from "../domain/cost";
 import { createScorer, EvaluatorError, evaluatorConfigsSchema, nextTurn, usesModel, withSharedBudget, type ItemScore } from "../domain/evaluators";
-import { cleanString, isObject } from "../domain/payload";
+import { cleanString, hasMoreValues, isObject } from "../domain/payload";
 import { renderPrompt } from "../domain/prompt";
 import { redactString } from "../domain/redaction";
 import { env } from "../lib/env";
@@ -49,6 +49,8 @@ const CHECK_BUDGET_MS = 500;
 const WORKER_CHECK_BUDGET_MS = 10_000;
 /** What one workspace may use of the web process in a minute, for checking and scoring together. */
 const SCORING_MS_PER_MINUTE = 15_000;
+/** Values in the input of a run. It waits in line in memory, so it must be small there. */
+export const MAX_INPUT_VALUES = 50_000;
 const MAX_WAITING = 100;
 const MAX_WAITING_PER_WORKSPACE = 10;
 
@@ -235,6 +237,7 @@ export async function createRun(ctx: AuthContext, input: CreateRunInput): Promis
   // Access first: a caller without it learns nothing about the rest of the input.
   const dataset = await ownedDataset(ctx, String((input as { datasetId?: unknown } | null)?.datasetId ?? ""), "write");
   await rateLimit(`eval-run:${ctx.userId}`, 60, 60);
+  refuseLarge(input);
   const outputs = (input as { outputs?: unknown } | null)?.outputs;
   if (outputs && Object.keys(outputs).length > MAX_DATASET_ITEMS) throw new AppError("invalid_request", `Submit at most ${MAX_DATASET_ITEMS} answers.`);
   const data = await parseTimed(ctx.orgId, () => createRunSchema.parse(input));
@@ -269,8 +272,13 @@ export async function createRun(ctx: AuthContext, input: CreateRunInput): Promis
 const unavailable = (id: string, isDemo: boolean) =>
   isDemo ? "The demo can only use a local Ollama server, and none is configured." : `The provider "${id.slice(0, 50)}" is not configured on this server.`;
 
+function refuseLarge(input: unknown): void {
+  if (hasMoreValues(input, MAX_INPUT_VALUES)) throw new AppError("payload_too_large", "This run has too many values. Use fewer or simpler evaluators.");
+}
+
 /** For the public API. Deterministic evaluators only, so an API key cannot spend money. */
 export async function submitEvaluation(ctx: ApiKeyContext, input: unknown): Promise<{ run: RunSummary; results: RunResult[] }> {
+  refuseLarge(input);
   // The dataset first: checking the evaluators is expensive.
   const datasetId = isObject(input as Json) ? (input as { datasetId?: unknown }).datasetId : undefined;
   const [dataset] = isUuid(datasetId)

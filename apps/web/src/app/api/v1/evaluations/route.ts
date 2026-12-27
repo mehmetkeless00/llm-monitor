@@ -2,14 +2,17 @@ import { NextResponse } from "next/server";
 import { env } from "@/server/lib/env";
 import { readJson, route } from "@/server/lib/http";
 import { rateLimit } from "@/server/lib/rate-limit";
-import { submitEvaluation } from "@/server/services/evaluations";
+import { MAX_INPUT_VALUES, submitEvaluation } from "@/server/services/evaluations";
 import { authenticateRequest } from "@/server/services/ingest";
 
-export const POST = route("evaluations.submit", async (request) => {
+export const POST = route("evaluations.submit", async (request, _, lease) => {
   const key = await authenticateRequest(request);
   // Scoring a dataset costs far more CPU than storing a batch.
   await rateLimit(`api:evaluate:${key.apiKeyId}`, 30, 60);
-  const { run, results } = await submitEvaluation(key, await readJson(request, env().INGEST_MAX_BODY_BYTES));
+  const input = await readJson(request, lease, env().INGEST_MAX_BODY_BYTES, MAX_INPUT_VALUES);
+  // The run may wait in line for its turn. Telemetry must not wait with it.
+  lease.endWork();
+  const { run, results } = await submitEvaluation(key, input);
   return NextResponse.json(
     {
       id: run.id,

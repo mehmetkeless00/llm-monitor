@@ -1,21 +1,27 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { BodyLease, countValues } from "./body-budget";
 import { AppError } from "./errors";
 import { logger } from "./logger";
 
-type Handler<Context> = (request: Request, context: Context, requestId: string) => Promise<Response>;
+type Handler<Context> = (request: Request, context: Context, lease: BodyLease) => Promise<Response>;
+/** Far above any real batch: 4 MB of OTLP hold about 300,000. */
+const MAX_VALUES = 400_000;
 
 /** Wraps a route handler: request id, one error format, no leaked internals. */
 export function route<Context = unknown>(name: string, handler: Handler<Context>) {
   return async (request: Request, context: Context): Promise<Response> => {
     const requestId = randomUUID();
     const started = performance.now();
+    const lease = new BodyLease();
     let response: Response;
     try {
-      response = await handler(request, context, requestId);
+      response = await handler(request, context, lease);
     } catch (error) {
       response = errorResponse(error, requestId, name);
+    } finally {
+      lease.release();
     }
     response.headers.set("x-request-id", requestId);
     response.headers.set("cache-control", "no-store");
@@ -68,7 +74,7 @@ export function issues(error: z.ZodError, limit = 20): { path: string; message: 
 }
 
 /** Reads a JSON body and stops as soon as it passes the limit, whatever Content-Length claims. */
-export async function readJson(request: Request, maxBytes: number): Promise<unknown> {
+export async function readJson(request: Request, lease: BodyLease, maxBytes: number, maxValues = MAX_VALUES): Promise<unknown> {
   const type = request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
   if (type !== "application/json") {
     throw new AppError("unsupported_media_type", "Send the body as application/json.");
@@ -82,10 +88,15 @@ export async function readJson(request: Request, maxBytes: number): Promise<unkn
   for await (const chunk of request.body as unknown as AsyncIterable<Uint8Array>) {
     size += chunk.byteLength;
     if (size > maxBytes) throw tooLarge();
+    lease.hold(chunk.byteLength);
     chunks.push(chunk);
   }
+  const body = Buffer.concat(chunks);
+  const values = countValues(body, maxValues);
+  if (values > maxValues) throw new AppError("payload_too_large", `The body holds more than ${maxValues} values. Send smaller batches.`);
+  await lease.startWork(size, values);
   try {
-    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
   } catch {
     throw new AppError("invalid_request", "The body is not valid JSON.");
   }

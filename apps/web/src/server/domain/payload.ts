@@ -102,3 +102,22 @@ function fit(text: string, bytes: number): string {
 
 export const isObject = (value: Json | undefined): value is JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Stops counting at the limit, so the check itself stays cheap. */
+export function hasMoreValues(input: unknown, max: number): boolean {
+  const left: unknown[] = [input];
+  for (let seen = 1; left.length; seen++) {
+    if (seen + left.length > max) return true;
+    const value = left.pop();
+    if (Array.isArray(value)) {
+      if (value.length > max) return true;
+      for (const entry of value) left.push(entry);
+    } else if (value !== null && typeof value === "object") {
+      for (const key in value) {
+        left.push((value as Record<string, unknown>)[key]);
+        if (left.length > max) return true;
+      }
+    }
+  }
+  return false;
+}
