@@ -143,6 +143,7 @@ function Result({ result, open }: { result: RunResult; open: boolean }) {
             {block("Expected answer", result.expected === null ? null : jsonText(result.expected, 2))}
             {block("Answer", result.output)}
           </div>
+          {result.edited && <p className="text-warn">This item was edited after it was scored. The input and expected answer above are the new ones.</p>}
           {result.error && <p className="text-warn">{result.error}</p>}
           {result.details.length > 0 && (
             <ul aria-label={`Evaluators for item ${result.position}`} className="grid gap-1.5">

@@ -157,7 +157,7 @@ async function Audit({ user, page }: { user: AuthContext; page: number }) {
   const { entries, hasMore } = await listAudit(user, { limit: AUDIT_PER_PAGE, offset: (page - 1) * AUDIT_PER_PAGE });
   const href = (next: number) => `/settings?section=audit${next > 1 ? `&page=${next}` : ""}`;
   return (
-    <Panel title="Audit log" description="Changes to projects, keys, members, prices and prompts. Reading data is not recorded." bodyClassName="px-0 pb-0 pt-2">
+    <Panel title="Audit log" description="Sign-ins, and changes to projects, keys, members, prices, prompts, alert rules and evaluation runs. Reading data is not recorded." bodyClassName="px-0 pb-0 pt-2">
       {entries.length === 0 ? (
         <EmptyState title={page > 1 ? "No older entries" : "Nothing recorded yet"} />
       ) : (

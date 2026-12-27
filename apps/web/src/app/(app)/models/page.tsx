@@ -130,8 +130,10 @@ async function SideBySide({ rows, color, filter, user, clearHref }: {
   user: Awaited<ReturnType<typeof requireUser>>;
   clearHref: string;
 }) {
-  const series = await Promise.all(rows.map((row) => timeseries(user, { ...filter, model: row.model ?? undefined, provider: row.provider ?? undefined })));
-  const data = series[0]!.points.map((point, i) => ({
+  // A filter cannot ask for "no model" or "no provider", so such rows have no line.
+  const drawn = rows.flatMap((row) => (row.model && row.provider ? [{ ...row, model: row.model, provider: row.provider }] : []));
+  const series = await Promise.all(drawn.map(({ model, provider }) => timeseries(user, { ...filter, model, provider })));
+  const data = (series[0]?.points ?? []).map((point, i) => ({
     t: point.time.toISOString(),
     ...Object.fromEntries(series.map((one, n) => [`m${n}`, one.points[i]?.latencyP95Ms ?? null])),
   }));
@@ -180,7 +182,8 @@ async function SideBySide({ rows, color, filter, user, clearHref }: {
       </Table>
       <div className="min-w-0 px-4">
         <h3 className="mb-2 text-sm font-medium">P95 latency over time</h3>
-        <TimeChart title="P95 latency over time" data={data} bucket={series[0]!.granularity} kind="line" format="duration" height={280} series={rows.map((row, n) => ({ key: `m${n}`, label: nameOf(row), color: color(row.model ?? "") }))} />
+        {series[0] && <TimeChart title="P95 latency over time" data={data} bucket={series[0].granularity} kind="line" format="duration" height={280} series={drawn.map((row, n) => ({ key: `m${n}`, label: row.model, color: color(row.model) }))} />}
+        {drawn.length < rows.length && <p className="mt-2 text-xs text-ink-2">Calls sent without a model or provider name are not in the chart.</p>}
       </div>
     </Panel>
   );

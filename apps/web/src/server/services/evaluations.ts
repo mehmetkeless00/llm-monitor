@@ -136,6 +136,8 @@ export type RunResult = {
   details: EvaluatorResult[];
   latencyMs: number | null;
   costUsd: number | null;
+  /** The item was changed after it was scored: input and expected answer are the new ones. */
+  edited: boolean;
 };
 
 // --- Creating --------------------------------------------------------------------
@@ -678,7 +680,7 @@ type RunRow = {
 async function readResults(runId: string, filter: SQL, page: Page, max?: number): Promise<RunResult[]> {
   const { limit, offset } = pageOf(page, max);
   const { rows } = await db().execute<ResultRow>(sql`
-    select e.item_id, i.position, i.input, i.expected, e.output, e.score::float8 as score, e.passed, e.error, e.details, e.latency_ms, e.cost_usd
+    select e.item_id, i.position, i.input, i.expected, e.output, e.score::float8 as score, e.passed, e.error, e.details, e.latency_ms, e.cost_usd, coalesce(i.edited_at > e.created_at, false) as edited
     from eval_results e join dataset_items i on i.id = e.item_id
     where e.run_id = ${runId} and ${filter} order by i.position, i.id limit ${limit} offset ${offset}`);
   return rows.map((row) => ({
@@ -694,10 +696,12 @@ async function readResults(runId: string, filter: SQL, page: Page, max?: number)
     details: row.details,
     latencyMs: row.latency_ms,
     costUsd: numOrNull(row.cost_usd),
+    edited: row.edited,
   }));
 }
 
 type ResultRow = {
+  edited: boolean;
   item_id: string;
   position: number;
   input: Json;
@@ -728,6 +732,8 @@ export type RunComparison = {
     position: number;
     /** The start of the input, for recognition. */
     inputPreview: string;
+    /** Changed after at least one of these runs scored it. */
+    edited: boolean;
     /** One per run, in the order of `runs`. */
     cells: ComparedCell[];
     /** One per run after the baseline. */
@@ -758,6 +764,7 @@ export async function compareRuns(ctx: AuthContext, runIds: string[]): Promise<R
         score: evalResults.score,
         passed: evalResults.passed,
         error: evalResults.error,
+        edited: sql<boolean>`coalesce(${datasetItems.editedAt} > ${evalResults.createdAt}, false)`,
       })
       .from(evalResults)
       .innerJoin(datasetItems, eq(datasetItems.id, evalResults.itemId))
@@ -770,8 +777,9 @@ export async function compareRuns(ctx: AuthContext, runIds: string[]): Promise<R
     let item = items.get(row.itemId);
     if (!item) {
       const cells = ids.map((): ComparedCell => ({ score: null, status: "missing" }));
-      items.set(row.itemId, (item = { itemId: row.itemId, position: row.position, inputPreview: row.input, cells, changes: [] }));
+      items.set(row.itemId, (item = { itemId: row.itemId, position: row.position, inputPreview: row.input, edited: false, cells, changes: [] }));
     }
+    item.edited ||= row.edited;
     item.cells[ids.indexOf(row.runId)] = { score: rounded(row.score), status: statusOf(row) };
   }
   for (const item of items.values()) item.changes = item.cells.slice(1).map((cell) => compareCells(item.cells[0]!, cell));

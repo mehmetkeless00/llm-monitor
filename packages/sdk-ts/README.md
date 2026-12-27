@@ -51,7 +51,7 @@ trace.end();
 const prompt = await monitor.getPrompt("support-answer"); // Published version, cached for a minute
 if (prompt) {
   const messages = renderPrompt(prompt, { question });
-  trace.recordGeneration({ model, input: messages, output, promptVersionId: prompt.versionId });
+  trace.recordGeneration({ provider: "openai", model, input: messages, output, inputTokens, outputTokens, promptVersionId: prompt.versionId });
 }
 ```
 

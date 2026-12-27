@@ -3,7 +3,7 @@
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useState, useTransition } from "react";
 import { cn } from "@/lib/cn";
-import { DEFAULT_RANGE, RANGES } from "@/lib/range";
+import { customRange, DEFAULT_RANGE, RANGES } from "@/lib/range";
 import { Button } from "./ui/button";
 
 export type FilterOption = { value: string; label: string };
@@ -40,8 +40,19 @@ export function useFilterParams() {
 
 export function FilterBar({ selects, range = true, children }: { selects: FilterSelect[]; range?: boolean; children?: React.ReactNode }) {
   const { params, update, pending, clear } = useFilterParams();
-  const custom = Boolean(params.get("from") && params.get("to"));
+  const address = `${params.get("from") ?? ""}/${params.get("to") ?? ""}`;
+  const custom = address !== "/";
   const [picking, setPicking] = useState(custom);
+  const [problem, setProblem] = useState<string>();
+  // The back button changes the address without a click here.
+  const [seen, setSeen] = useState(address);
+  if (seen !== address) {
+    setSeen(address);
+    setPicking(custom);
+    setProblem(undefined);
+  }
+  const refused = range && custom ? customRange(params.get("from") ?? undefined, params.get("to") ?? undefined) : null;
+  const shown = problem ?? (refused && "problem" in refused ? `${refused.problem} Showing another period: ${(RANGES.find(({ value }) => value === params.get("range")) ?? RANGES.find(({ value }) => value === DEFAULT_RANGE)!).label.toLowerCase()}.` : undefined);
   const active = [...params.keys()].some((key) => ![...VIEW, ...POSITION].includes(key));
 
   return (
@@ -55,6 +66,7 @@ export function FilterBar({ selects, range = true, children }: { selects: Filter
           onChange={(event) => {
             const value = event.target.value;
             setPicking(value === "custom");
+            setProblem(undefined);
             if (value !== "custom") update({ range: value, from: undefined, to: undefined });
           }}
         >
@@ -73,7 +85,11 @@ export function FilterBar({ selects, range = true, children }: { selects: Filter
           onSubmit={(event) => {
             event.preventDefault();
             const form = new FormData(event.currentTarget);
-            update({ from: String(form.get("from")), to: String(form.get("to")), range: undefined });
+            const [from, to] = [String(form.get("from")), String(form.get("to"))];
+            const chosen = customRange(from, to);
+            if (chosen && "problem" in chosen) return setProblem(chosen.problem);
+            setProblem(undefined);
+            update({ from, to, range: undefined });
           }}
         >
           <input type="date" name="from" aria-label="From (UTC)" required defaultValue={params.get("from") ?? ""} className={control} />
@@ -81,6 +97,7 @@ export function FilterBar({ selects, range = true, children }: { selects: Filter
           <Button type="submit" size="sm">
             Apply
           </Button>
+          {shown && <p role="alert" className="text-xs text-danger">{shown}</p>}
         </form>
       )}
       {selects.map((select) => {

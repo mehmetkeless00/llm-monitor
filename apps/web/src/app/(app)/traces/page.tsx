@@ -10,6 +10,7 @@ import { RunStatus, Tag } from "@/components/ui/status";
 import { Table, Td, Th } from "@/components/ui/table";
 import { compact, dateTime, duration, MISSING, usd } from "@/lib/format";
 import { one, readFilter, withParams, type SearchParams } from "@/lib/range";
+import { KINDS } from "@/lib/span-kind";
 import { requireUser } from "@/server/auth/current";
 import { AppError } from "@/server/lib/errors";
 import { promptVersionLabel } from "@/server/services/prompts";
@@ -28,8 +29,9 @@ export default async function TracesPage({ searchParams }: { searchParams: Promi
   const filter = readFilter(params);
   const sort: Sort = SORTS.find((name) => name === one(params, "sort")) ?? "time";
   const order = one(params, "dir") === "asc" ? "asc" : "desc";
-  const optional = traceFilterSchema.pick({ status: true, minLatencyMs: true, promptVersionId: true });
-  const extra = optional.safeParse({ status: one(params, "status"), minLatencyMs: one(params, "min"), promptVersionId: one(params, "prompt") });
+  // Each on its own: one bad value in an old link must not switch off the others.
+  const { shape } = traceFilterSchema;
+  const promptVersionId = shape.promptVersionId.safeParse(one(params, "prompt")).data;
   const query: TraceFilter = {
     projectId: filter.projectId,
     environment: filter.environment,
@@ -37,7 +39,12 @@ export default async function TracesPage({ searchParams }: { searchParams: Promi
     provider: filter.provider,
     from: filter.from,
     to: filter.to,
-    ...(extra.success ? extra.data : {}),
+    status: shape.status.safeParse(one(params, "status")).data,
+    minLatencyMs: shape.minLatencyMs.safeParse(one(params, "min")).data,
+    kind: shape.kind.safeParse(one(params, "kind")).data,
+    promptVersionId,
+    userId: one(params, "user"),
+    sessionId: one(params, "session"),
     tag: one(params, "tag"),
     search: one(params, "q"),
     sort,
@@ -46,7 +53,7 @@ export default async function TracesPage({ searchParams }: { searchParams: Promi
   };
   const [{ selects, tags }, prompt, result] = await Promise.all([
     telemetryFilters(user, filter.projectId),
-    query.promptVersionId ? promptVersionLabel(user, query.promptVersionId) : null,
+    promptVersionId ? promptVersionLabel(user, promptVersionId) : null,
     listTraces(user, query).catch((error: unknown) => {
       if (error instanceof AppError && error.code === "invalid_request") return { problem: error.message };
       // The filters answer an unknown project with the "not found" page.
@@ -68,8 +75,11 @@ export default async function TracesPage({ searchParams }: { searchParams: Promi
           { param: "status", label: "Status", all: "Any status", options: [{ value: "error", label: "Failed" }, { value: "ok", label: "OK" }, { value: "running", label: "Running" }] },
           ...selects,
           { param: "tag", label: "Tag", all: "Any tag", options: tags.map((tag) => ({ value: tag, label: tag })) },
-          // Reached from the page of a prompt, which lists its versions.
-          ...(query.promptVersionId ? [{ param: "prompt", label: "Prompt version", all: "Any prompt", options: [{ value: query.promptVersionId, label: prompt ?? "Unknown prompt version" }] }] : []),
+          { param: "kind", label: "Span kind", all: "Any span kind", options: Object.entries(KINDS).map(([value, { label }]) => ({ value, label })) },
+          // Reached by links from the page of a prompt and from a trace.
+          ...(promptVersionId ? [{ param: "prompt", label: "Prompt version", all: "Any prompt", options: [{ value: promptVersionId, label: prompt ?? "Unknown prompt version" }] }] : []),
+          ...(query.userId ? [{ param: "user", label: "User", all: "Any user", options: [{ value: query.userId, label: `User ${query.userId}` }] }] : []),
+          ...(query.sessionId ? [{ param: "session", label: "Session", all: "Any session", options: [{ value: query.sessionId, label: `Session ${query.sessionId}` }] }] : []),
           { param: "min", label: "Minimum latency", all: "Any latency", options: LATENCIES.map(([value, label]) => ({ value, label: `${label} or longer` })) },
         ]}
       >

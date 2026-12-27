@@ -38,9 +38,13 @@ const stamp = new Intl.DateTimeFormat("en-GB", {
 });
 const day = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "2-digit", month: "short", year: "numeric" });
 
-/** UTC everywhere, the same as the daily buckets. */
-export const dateTime = (value: Date | string | null | undefined) =>
-  value == null ? MISSING : `${stamp.format(new Date(value)).replace(",", "")} UTC`;
+/** UTC everywhere, the same as the daily buckets. The year appears when it is not the current one. */
+export function dateTime(value: Date | string | null | undefined, now = new Date()): string {
+  if (value == null) return MISSING;
+  const at = new Date(value);
+  const [date, time] = stamp.format(at).split(", ");
+  return `${date}${at.getUTCFullYear() === now.getUTCFullYear() ? "" : ` ${at.getUTCFullYear()}`} ${time} UTC`;
+}
 export const date = (value: Date | string | null | undefined) => (value == null ? MISSING : day.format(new Date(value)));
 
 /** A score or pass mark from 0 to 1. */

@@ -128,15 +128,19 @@ describe("datasets", () => {
     };
     await span(a, "s1", { input: "question", output: { answer: 1 } });
     await span(a, "s4", { input: "42", output: '{"kept":  "as is"}' });
-    expect(await addItemFromSpan(a.ctx, a.project.id, "s4", set.id)).toMatchObject({ input: "42", recordedOutput: '{"kept":  "as is"}' });
+    expect(await addItemFromSpan(a.ctx, a.project.id, "s4", { datasetId: set.id })).toMatchObject({ input: "42", recordedOutput: '{"kept":  "as is"}' });
     await span(a, "s2", { input: null, output: null });
     await span(b, "s3", { input: "secret", output: null });
-    expect(await addItemFromSpan(a.ctx, a.project.id, "s1", set.id)).toMatchObject({ input: "question", recordedOutput: '{"answer":1}', sourceTraceId: "t-s1", sourceSpanId: "s1" });
-    await expect(addItemFromSpan(a.ctx, a.project.id, "s2", set.id)).rejects.toMatchObject({ code: "conflict" });
-    await expect(addItemFromSpan(a.ctx, a.project.id, "s3", set.id)).rejects.toMatchObject({ code: "not_found" });
-    await expect(addItemFromSpan(a.ctx, b.project.id, "s3", set.id)).rejects.toMatchObject({ code: "not_found" });
+    expect(await addItemFromSpan(a.ctx, a.project.id, "s1", { datasetId: set.id })).toMatchObject({ input: "question", recordedOutput: '{"answer":1}', sourceTraceId: "t-s1", sourceSpanId: "s1" });
+    await expect(addItemFromSpan(a.ctx, a.project.id, "s2", { datasetId: set.id })).rejects.toMatchObject({ code: "conflict" });
+    await expect(addItemFromSpan(a.ctx, a.project.id, "s3", { datasetId: set.id })).rejects.toMatchObject({ code: "not_found" });
+    await expect(addItemFromSpan(a.ctx, b.project.id, "s3", { datasetId: set.id })).rejects.toMatchObject({ code: "not_found" });
     const foreign = await dataset([], b);
-    await expect(addItemFromSpan(a.ctx, a.project.id, "s1", foreign.id)).rejects.toMatchObject({ code: "not_found" });
+    await expect(addItemFromSpan(a.ctx, a.project.id, "s1", { datasetId: foreign.id })).rejects.toMatchObject({ code: "not_found" });
+    // A new dataset is made only for a span that can be used.
+    await expect(addItemFromSpan(a.ctx, a.project.id, "s2", { name: "From a span" })).rejects.toMatchObject({ code: "conflict" });
+    const made = await addItemFromSpan(a.ctx, a.project.id, "s1", { name: "From a span" });
+    expect((await getDataset(a.ctx, made.datasetId)).dataset.name).toBe("From a span");
   });
 });
 
@@ -179,6 +183,18 @@ describe("scoring without a model", () => {
     await expect(stranger).rejects.toMatchObject({ code: "invalid_request" });
     await expect(createRun(a.ctx, { datasetId: (await dataset([])).id, target: { source: "recorded" }, evaluators: exact })).rejects.toMatchObject({ code: "conflict" });
     await expect(createRun(a.ctx, { datasetId: set.id, target: { source: "recorded" }, evaluators: [{ type: "regex", params: { pattern: "(" } }] })).rejects.toMatchObject({ name: "ZodError" });
+  });
+
+  it("says when an item was edited after it was scored", async () => {
+    const set = await dataset([{ input: "q1", expected: "a", recordedOutput: "a" }, { input: "q2", expected: "b", recordedOutput: "b" }]);
+    const create = () => createRun(a.ctx, { datasetId: set.id, target: { source: "recorded" }, evaluators: [{ type: "exact_match" }] });
+    const before = await create();
+    const [first] = (await getDataset(a.ctx, set.id)).items;
+    await updateItem(a.ctx, set.id, first!.id, { input: "changed", expected: "z", recordedOutput: "a" });
+    const after = await create();
+    expect((await getRun(a.ctx, before.id)).results.map(({ edited }) => edited)).toEqual([true, false]);
+    expect((await getRun(a.ctx, after.id)).results.map(({ edited }) => edited)).toEqual([false, false]);
+    expect((await compareRuns(a.ctx, [before.id, after.id])).items.map(({ edited }) => edited)).toEqual([true, false]);
   });
 
   it("compares runs item by item", async () => {
@@ -367,7 +383,7 @@ describe("access", () => {
       updateItem: () => updateItem(ctx, set.id, itemId!, { input: "x" }),
       deleteItem: () => deleteItem(ctx, set.id, itemId!),
       importItems: () => importItems(ctx, set.id, '[{"input":"x"}]'),
-      addItemFromSpan: () => addItemFromSpan(ctx, a.project.id, "s1", set.id),
+      addItemFromSpan: () => addItemFromSpan(ctx, a.project.id, "s1", { datasetId: set.id }),
       createRun: () => createRun(ctx, recorded),
       deleteRun: () => deleteRun(ctx, run.id),
       deleteDataset: () => deleteDataset(ctx, set.id),

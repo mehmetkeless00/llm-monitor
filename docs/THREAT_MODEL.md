@@ -67,7 +67,7 @@ Ingestion: check the key, count the request, read the body up to its limit, vali
 | Harmful change to a prompt | Needs the member role; published versions cannot be edited; publishing is audited | One member is enough; there is no second approval |
 | Prompt injection into the judge | Content is JSON inside one field, the instruction names it as data, the reply must match an exact format | Cannot be excluded. Scores by a model are advice |
 | **Repudiation** | | |
-| Denying an action | Audit entries are written in the same transaction as the change | Sign-ins, alert rules, content edits and reads are not recorded. Whoever controls the database can change the log |
+| Denying an action | Audit entries are written in the same transaction as the change | Failed sign-ins, edits of drafts and dataset items, and reads are not recorded. Whoever controls the database can change the log |
 | **Information disclosure** | | |
 | Reading another tenant | Organization check in every service, "not found" for foreign records | No second barrier in the database |
 | Secrets in telemetry | Masking before storage, payload storage can be switched off, retention | Patterns miss much. Names, tags, native metadata and error messages are stored even with the switch off |

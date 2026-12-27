@@ -458,7 +458,7 @@ export class LLMMonitor {
           this.#warn("cached", "cachedInputTokens was left out: inputTokens must include the cached tokens.");
           cached = undefined;
         }
-        return { inputTokens: input, cachedInputTokens: cached, outputTokens: count(outputTokens), costUsd: number(costUsd, 1_000_000), ttftMs: number(ttftMs, MAX_INT) };
+        return { inputTokens: input, cachedInputTokens: cached, outputTokens: count(outputTokens), costUsd: number(costUsd, 10_000), ttftMs: number(ttftMs, MAX_INT) };
       },
       error: (error) => {
         const { name, message } = (typeof error === "object" && error !== null ? error : { message: error }) as { name?: unknown; message?: unknown };

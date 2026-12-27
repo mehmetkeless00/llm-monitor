@@ -28,7 +28,7 @@ export default async function OverviewPage({ searchParams }: { searchParams: Pro
   if (projects.every((project) => project.lastTraceAt === null)) {
     return (
       <>
-        <PageHeader title="Send your first trace" description="Nothing has been recorded in this workspace yet." />
+        <PageHeader title="Send your first trace" description="No active project of this workspace has recorded anything yet." />
         <Onboarding snippets={startSnippets(env().APP_URL)} canManage={allowed(user, "manage")} hasKey={projects.some((project) => project.activeKeyCount > 0)} />
       </>
     );

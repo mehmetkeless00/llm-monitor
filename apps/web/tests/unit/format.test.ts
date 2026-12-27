@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { compact, duration, MISSING, percent, usd } from "@/lib/format";
+import { compact, duration, MISSING, percent, usd, dateTime } from "@/lib/format";
 
 describe("format", () => {
+  it("names the year of a time only when it is another one", () => {
+    const now = new Date("2026-06-01T00:00:00Z");
+    expect(dateTime("2026-01-03T10:00:00Z", now)).toBe("03 Jan 10:00:00 UTC");
+    expect(dateTime("2025-01-03T10:00:00Z", now)).toBe("03 Jan 2025 10:00:00 UTC");
+  });
+
   it("shows a missing value as a dash, not a zero", () => {
     for (const format of [compact, duration, percent, usd]) expect(format(null)).toBe(MISSING);
     expect(usd(0)).toBe("$0");

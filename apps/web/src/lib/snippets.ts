@@ -93,7 +93,11 @@ const prompt = await monitor.getPrompt("${slug}");
 if (prompt) {
   const messages = renderPrompt(prompt, {${js ? ` ${js} ` : ""}});
   const reply = await callTheModel(messages);
-  monitor.recordGeneration({ model, input: messages, output: reply.text, promptVersionId: prompt.versionId });
+  monitor.recordGeneration({
+    provider: "openai", model, input: messages, output: reply.text,
+    inputTokens: reply.inputTokens, outputTokens: reply.outputTokens,
+    promptVersionId: prompt.versionId,
+  });
 }`,
     },
     {
@@ -106,7 +110,11 @@ prompt = monitor.get_prompt("${slug}")
 if prompt:
     messages = prompt.render(${py})
     reply = call_the_model(messages)
-    monitor.record_generation(model=model, input=messages, output=reply.text, prompt_version_id=prompt.version_id)`,
+    monitor.record_generation(
+        provider="openai", model=model, input=messages, output=reply.text,
+        input_tokens=reply.input_tokens, output_tokens=reply.output_tokens,
+        prompt_version_id=prompt.version_id,
+    )`,
     },
   ];
 }

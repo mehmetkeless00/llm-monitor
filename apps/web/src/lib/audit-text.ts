@@ -1,6 +1,12 @@
 import type { JsonObject } from "@/server/db/schema";
 
 const ACTIONS: Record<string, string> = {
+  "session.started": "Signed in",
+  "workspace.created": "Created workspace",
+  "alert_rule.created": "Created alert rule",
+  "alert_rule.updated": "Changed alert rule",
+  "alert_rule.deleted": "Deleted alert rule",
+  "evaluation.queued": "Queued evaluation run",
   "project.created": "Created project",
   "project.updated": "Changed project settings",
   "project.archived": "Archived project",

@@ -268,7 +268,7 @@ class Span(_Node):
             "inputTokens": number(input_tokens, _MAX_INT, True),
             "cachedInputTokens": number(cached, _MAX_INT, True),
             "outputTokens": number(output_tokens, _MAX_INT, True),
-            "costUsd": number(cost_usd, 1_000_000),
+            "costUsd": number(cost_usd, 10_000),
             "ttftMs": number(ttft_ms, _MAX_INT),
         }
         self._usage.update((name, value) for name, value in sent.items() if value is not None)

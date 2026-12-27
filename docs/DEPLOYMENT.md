@@ -16,13 +16,14 @@
 ## Docker Compose
 
 ```bash
-export AUTH_SECRET=$(openssl rand -hex 32)
-export POSTGRES_PASSWORD=$(openssl rand -hex 16)   # letters and digits only: it goes into a URL
-export APP_URL=https://monitor.example.com SETUP_TOKEN=$(openssl rand -hex 16)
+# Once. POSTGRES_PASSWORD goes into a URL, so use letters and digits only.
+(umask 077; for name in AUTH_SECRET POSTGRES_PASSWORD SETUP_TOKEN; do echo "$name=$(openssl rand -hex 32)"; done > .env)
+echo "APP_URL=https://monitor.example.com" >> .env
+
 docker compose up --build -d
 ```
 
-The app is published on `127.0.0.1:3100` for the proxy to reach. Keep these values: losing `AUTH_SECRET` invalidates all keys.
+Compose reads `.env` from the root on every start. The app is published on `127.0.0.1:3100` for the proxy to reach. Back the file up: losing `AUTH_SECRET` invalidates all keys, and the database keeps the first `POSTGRES_PASSWORD`.
 
 ## Without Docker
 
@@ -38,7 +39,7 @@ node .next/standalone/apps/web/server.js   # PORT and HOSTNAME are read from the
 node dist/worker.mjs                       # separate process
 ```
 
-All commands read the variables described in `.env.example` from the environment.
+All commands read the variables described in `.env.example` from the environment. For a trial on one machine, `pnpm start` does the copy, reads the root `.env` and listens on 127.0.0.1:3100.
 
 ## Sizing
 

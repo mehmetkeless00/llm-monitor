@@ -16,6 +16,7 @@ import { seriesColors } from "@/lib/series-color";
 import { requireUser } from "@/server/auth/current";
 import {
   budgetStatus, byModel, byProject, byProvider, costBreakdown, optimizationHints, topCalls, type BudgetStatus, type Metrics, type OptimizationHint,
+  overview,
 } from "@/server/services/analytics";
 import { allowed, orNotFound, telemetryFilters } from "../_lib/page";
 
@@ -27,11 +28,11 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
   const params = await searchParams;
   const user = await requireUser();
   const { range, ...filter } = readFilter(params);
-  const [{ selects, models: allModels }, [cost, providers, models, projects, calls, budgets, hints]] = await Promise.all([
+  const [{ selects, models: allModels }, [{ current }, cost, providers, models, projects, calls, budgets, hints]] = await Promise.all([
     telemetryFilters(user, filter.projectId),
     orNotFound(
       Promise.all([
-        costBreakdown(user, filter), byProvider(user, filter), byModel(user, filter), byProject(user, filter),
+        overview(user, filter), costBreakdown(user, filter), byProvider(user, filter), byModel(user, filter), byProject(user, filter),
         topCalls(user, filter), budgetStatus(user, filter.projectId), optimizationHints(user, filter),
       ]),
     ),
@@ -40,10 +41,7 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
   const points = (monthly ? cost.monthly : cost.daily).map((point) => ({
     t: point.time.toISOString(), cost: point.costUsd, input: point.inputTokens, output: point.outputTokens,
   }));
-  const sum = (key: "calls" | "inputTokens" | "cachedInputTokens" | "outputTokens" | "unpricedCount") => models.reduce((total, model) => total + model[key], 0);
-  const known = models.filter((model) => model.costUsd !== null);
-  const totalCost = known.length ? known.reduce((total, model) => total + model.costUsd!, 0) : null;
-  const [input, cached, output, unpriced] = [sum("inputTokens"), sum("cachedInputTokens"), sum("outputTokens"), sum("unpricedCount")];
+  const { costUsd: totalCost, inputTokens: input, cachedInputTokens: cached, outputTokens: output, unpricedCount: unpriced } = current;
   const tokens = input + output;
   const color = seriesColors(allModels);
   const canManage = allowed(user, "manage");
@@ -74,7 +72,7 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
       <PageHeader title="Cost analytics" description="Costs are estimates: tokens multiplied by the price that was valid when the call started, unless the client sent a cost." />
       <FilterBar selects={selects} />
 
-      {sum("calls") === 0 ? (
+      {current.calls === 0 ? (
         <Panel className="mt-4">
           <EmptyState title="No model calls in this selection">Try a longer date range or remove a filter. Budgets below always cover the current month.</EmptyState>
         </Panel>

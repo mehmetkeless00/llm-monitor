@@ -119,7 +119,7 @@ export default async function ComparePage({ searchParams }: { searchParams: Prom
               {rows.slice((page - 1) * SIZE, page * SIZE).map((item) => (
                 <tr key={item.itemId}>
                   <Td numeric className="text-ink-2">{item.position}</Td>
-                  <Td className="max-w-96 min-w-56"><span className="line-clamp-2 [overflow-wrap:anywhere]" title={item.inputPreview}>{item.inputPreview}</span></Td>
+                  <Td className="max-w-96 min-w-56"><span className="line-clamp-2 [overflow-wrap:anywhere]" title={item.inputPreview}>{item.inputPreview}</span>{item.edited && <span className="block text-xs text-warn">Edited after it was scored</span>}</Td>
                   {item.cells.map((cell, i) => (
                     <Td key={i} className="min-w-40 whitespace-nowrap">
                       <span className="inline-flex items-center gap-2">

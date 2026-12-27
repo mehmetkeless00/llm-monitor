@@ -2,7 +2,7 @@
 
 import { requireUser } from "../auth/current";
 import { runAction } from "../lib/action";
-import { addItemFromSpan, createDataset } from "../services/datasets";
+import { addItemFromSpan } from "../services/datasets";
 import { getSpanPayload } from "../services/traces";
 
 export async function loadPayloadAction(projectId: string, spanId: string) {
@@ -13,8 +13,6 @@ export async function loadPayloadAction(projectId: string, spanId: string) {
 export async function addSpanToDatasetAction(projectId: string, spanId: string, target: { datasetId: string } | { name: string }) {
   return runAction("dataset-from-span", async () => {
     const user = await requireUser();
-    const datasetId = "datasetId" in target ? target.datasetId : (await createDataset(user, projectId, { name: target.name })).id;
-    const item = await addItemFromSpan(user, projectId, spanId, datasetId);
-    return { datasetId: item.datasetId };
+    return { datasetId: (await addItemFromSpan(user, projectId, spanId, target)).datasetId };
   });
 }

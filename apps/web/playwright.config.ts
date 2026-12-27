@@ -26,7 +26,7 @@ export default defineConfig({
   webServer: {
     command: "node e2e/server.mjs",
     url: `http://localhost:${port}/api/v1/health`,
-    timeout: 60_000,
+    timeout: 180_000,
     reuseExistingServer: false,
     stdout: "ignore",
     stderr: "pipe",
@@ -35,7 +35,7 @@ export default defineConfig({
       AUTH_SECRET: "e2e-secret-e2e-secret-e2e-secret-e2e-secret",
       APP_URL: `http://localhost:${port}`,
       PORT: String(port),
-      HOSTNAME: "localhost",
+      LISTEN_HOST: "localhost",
       DEMO_MODE: "true",
       SETUP_TOKEN,
       LOG_LEVEL: "warn",

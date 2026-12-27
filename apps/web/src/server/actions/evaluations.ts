@@ -22,7 +22,7 @@ async function readAnswers(datasetId: string, text: string): Promise<Record<stri
   }
   const toText = (answer: unknown) => (typeof answer === "string" ? answer : JSON.stringify(answer));
   if (typeof value !== "object" || value === null) throw new AppError("invalid_request", "Enter a JSON list of answers, or an object from item id to answer.");
-  if (!Array.isArray(value)) return Object.fromEntries(Object.entries(value).map(([id, answer]) => [id, toText(answer)]));
+  if (!Array.isArray(value)) return Object.fromEntries(Object.entries(value).flatMap(([id, answer]) => (answer === null ? [] : [[id, toText(answer)]])));
 
   const user = await requireUser();
   const ids: string[] = [];

@@ -40,10 +40,14 @@ To use it with your own data, open http://localhost:3100/setup, create a workspa
 ### With Docker
 
 ```bash
-export AUTH_SECRET=$(openssl rand -hex 32) POSTGRES_PASSWORD=$(openssl rand -hex 16) SETUP_TOKEN=$(openssl rand -hex 16)
-echo "Setup token: $SETUP_TOKEN"   # asked for at http://localhost:3100/setup
+# Once, in a fresh clone. Later runs need the same values, so keep the file.
+(umask 077; for name in AUTH_SECRET POSTGRES_PASSWORD SETUP_TOKEN; do echo "$name=$(openssl rand -hex 32)"; done > .env)
+
 docker compose up --build
+grep SETUP_TOKEN .env   # asked for at http://localhost:3100/setup
 ```
+
+The image has not been built by the author yet; see the [test report](docs/TEST_REPORT.md).
 
 ## Send your first trace
 
@@ -98,6 +102,14 @@ pnpm test:unit
 pnpm test:integration   # erases the database llm_monitor_test
 pnpm test:sdk && pnpm test:python
 pnpm test:e2e           # builds the app and erases llm_monitor_e2e
+```
+
+The integration and E2E tests need `pnpm db:up`. The first E2E run also needs a browser: `pnpm --filter web exec playwright install chromium`.
+
+To run the production build without Docker:
+
+```bash
+pnpm build && pnpm db:migrate && pnpm start
 ```
 
 ## Before you store real prompts

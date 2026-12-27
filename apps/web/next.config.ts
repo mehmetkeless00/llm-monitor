@@ -1,5 +1,11 @@
+import { existsSync } from "node:fs";
 import path from "node:path";
 import type { NextConfig } from "next";
+
+// Next.js reads .env files only from this folder. The project keeps one, in the root.
+// Variables that are already set win.
+const envFile = path.join(import.meta.dirname, "../../.env");
+if (existsSync(envFile)) process.loadEnvFile(envFile);
 
 const config: NextConfig = {
   output: "standalone",
@@ -7,7 +13,12 @@ const config: NextConfig = {
   turbopack: { root: path.join(import.meta.dirname, "../..") },
   poweredByHeader: false,
   reactStrictMode: true,
-  experimental: { turbopackFileSystemCacheForDev: false },
+  experimental: {
+    // Dataset imports and pasted answers, see MAX_UPLOAD_BYTES. Quotes grow when they are encoded.
+    serverActions: { bodySizeLimit: "9mb" },
+    // The cache on disk grew to 500 MB within hours.
+    turbopackFileSystemCacheForDev: false,
+  },
   serverExternalPackages: ["pg", "pino"],
   // The content security policy needs a nonce per request, so src/proxy.ts sets it,
   // together with HSTS, which depends on APP_URL at run time.

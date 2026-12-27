@@ -29,6 +29,8 @@ test("telemetry of both SDKs becomes traces, nested spans and dashboard figures"
       await agent.withSpan({ name: "search orders", kind: "retrieval" }, async (search) => {
         const embed = search.startSpan({ name: "embed question", kind: "embedding", provider: "openai", model: "text-embedding-3-small" });
         embed.end({ inputTokens: 0 });
+        // Steps that start in the same millisecond have no defined order.
+        await new Promise((resolve) => setTimeout(resolve, 10));
       });
       const call = agent.startSpan({ name: "write answer", kind: "llm", provider: "openai", model: "gpt-4.1-mini", input: "My key is sk-proj-abcdefghijklmnopqrstuvwxyz0123456789ABCD, mail jane@example.com" });
       call.end({ output: "It arrives tomorrow.", inputTokens: 10_000, outputTokens: 5_000 });
@@ -115,11 +117,13 @@ test("an alert fires for the errors and can be acknowledged", async ({ page }) =
 });
 
 test("a revoked key stops working at once", async ({ page, request }) => {
-  const send = () => request.post("/api/v1/ingest", { headers: { authorization: `Bearer ${key}` }, data: { events: [{ type: "trace", id: "after-revoke", name: "late", startedAt: new Date().toISOString() }] } });
-  expect((await send()).ok()).toBe(true);
+  const send = () => request.post("/api/v1/ingest", { headers: { authorization: `Bearer ${key}` }, data: { events: [{ id: crypto.randomUUID(), type: "trace", body: { id: "last-trace", name: "last trace", startedAt: new Date().toISOString() } }] } });
+  expect(await (await send()).json()).toMatchObject({ accepted: 1 });
   await page.goto("/api-keys");
   await page.getByRole("button", { name: "Revoke checkout service" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Revoke key" }).click();
-  await expect(page.getByText("No active keys")).toBeVisible();
+  // The page behind an open dialog is hidden from roles, so wait for the dialog first.
+  await expect(page.getByRole("alertdialog")).toBeHidden();
+  await expect(page.getByRole("button", { name: "Revoke checkout service" })).toHaveCount(0);
   expect((await send()).status()).toBe(401);
 });

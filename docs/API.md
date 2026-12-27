@@ -66,7 +66,7 @@ Ids (`id`, `traceId`, `parentSpanId`) use letters, digits and `_ - . :` and are 
 
 **Time.** ISO 8601 with a zone. Stored in UTC. A start time more than one hour in the future, or an end before the start, rejects the event.
 
-**Tokens and cost.** `inputTokens` includes `cachedInputTokens`. If `costUsd` is sent it is stored as is. Otherwise the server calculates cost from its price table; with no matching price the cost stays empty.
+**Tokens and cost.** `inputTokens` includes `cachedInputTokens`. If `costUsd` is sent (0 to 10,000) it is stored as is. Otherwise the server calculates cost from its price table; with no matching price the cost stays empty.
 
 **Response** is `200` when the batch was readable, even if some events were not valid:
 

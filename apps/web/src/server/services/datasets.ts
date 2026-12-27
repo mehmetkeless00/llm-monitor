@@ -185,7 +185,7 @@ export async function updateItem(ctx: AuthContext, datasetId: string, itemId: st
   if (!isUuid(itemId)) throw notFound("Item");
   const [row] = await db()
     .update(datasetItems)
-    .set(data)
+    .set({ ...data, editedAt: sql`now()` })
     .where(and(eq(datasetItems.id, itemId), eq(datasetItems.datasetId, id)))
     .returning(itemColumns);
   if (!row) throw notFound("Item");
@@ -237,10 +237,12 @@ export async function importItems(ctx: AuthContext, datasetId: string, json: str
 }
 
 /** Turns a recorded call into a test case: its input, and its output as the recorded answer. */
-export async function addItemFromSpan(ctx: AuthContext, projectId: string, spanId: string, datasetId: string): Promise<DatasetItem> {
+export async function addItemFromSpan(ctx: AuthContext, projectId: string, spanId: string, target: { datasetId: string } | { name: string }): Promise<DatasetItem> {
   await requireProject(ctx, projectId, "write");
-  const dataset = await ownedDataset(ctx, datasetId, "write");
-  if (dataset.projectId !== projectId) throw notFound("Dataset");
+  if ("datasetId" in target) {
+    const dataset = await ownedDataset(ctx, target.datasetId, "write");
+    if (dataset.projectId !== projectId) throw notFound("Dataset");
+  }
   const [row] = await db()
     .select({ traceId: spans.traceId, input: plain<Json | null>(spanPayloads.input), output: plain<Json | null>(spanPayloads.output) })
     .from(spans)
@@ -251,7 +253,9 @@ export async function addItemFromSpan(ctx: AuthContext, projectId: string, spanI
   const output = row.output === null ? null : typeof row.output === "string" ? row.output : JSON.stringify(row.output);
   const item = datasetItemSchema.safeParse({ input: row.input, recordedOutput: output });
   if (!item.success) throw new AppError("invalid_request", `The input or output of this span is too long. ${item.error.issues[0]!.message}`);
-  const [added] = await insertItems(dataset.id, [{ ...item.data, sourceTraceId: row.traceId, sourceSpanId: spanId }]);
+  // Created only now, so that a span that cannot be used leaves no empty dataset behind.
+  const datasetId = "datasetId" in target ? target.datasetId : (await createDataset(ctx, projectId, target)).id;
+  const [added] = await insertItems(datasetId, [{ ...item.data, sourceTraceId: row.traceId, sourceSpanId: spanId }]);
   return added!;
 }
 

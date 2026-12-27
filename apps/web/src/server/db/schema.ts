@@ -396,6 +396,8 @@ export const datasetItems = pgTable(
     /** An answer recorded earlier. Lets a run be scored without calling a model. */
     recordedOutput: text("recorded_output"),
     metadata: jsonb("metadata").$type<JsonObject>().notNull().default({}),
+    /** Last change after creation. A run scored before it saw other content. */
+    editedAt: at("edited_at"),
     /** Set when the case was created from a trace. */
     sourceTraceId: text("source_trace_id"),
     sourceSpanId: text("source_span_id"),

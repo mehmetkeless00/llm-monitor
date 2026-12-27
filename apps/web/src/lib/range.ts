@@ -27,7 +27,20 @@ export type PageFilter = {
   range: string;
 };
 
-/** Reads filters from the address. Anything malformed falls back to the default instead of failing. */
+/** Dates the user typed, or why they cannot be used. */
+export function customRange(from?: string, to?: string): { start: Date; end: Date } | { problem: string } | null {
+  if (!from && !to) return null;
+  const [first, last] = [day.safeParse(from), day.safeParse(to)];
+  if (!first.success || !last.success) return { problem: "Enter both dates." };
+  if (first.data > last.data) return { problem: "The first date is after the last one." };
+  const start = new Date(`${first.data}T00:00:00Z`);
+  // The last day is one the user can see, so include all of it.
+  const end = new Date(Date.parse(`${last.data}T00:00:00Z`) + 86_400_000);
+  if (end.getTime() - start.getTime() > 400 * 86_400_000) return { problem: "Choose at most 400 days." };
+  return { start, end };
+}
+
+/** Reads filters from the address. Anything malformed falls back to the default instead of failing; the filter bar says so. */
 export function readFilter(params: SearchParams, now = new Date()): PageFilter {
   const common = {
     projectId: one(params, "project"),
@@ -35,14 +48,8 @@ export function readFilter(params: SearchParams, now = new Date()): PageFilter {
     provider: one(params, "provider"),
     environment: one(params, "env"),
   };
-  const from = day.safeParse(one(params, "from"));
-  const to = day.safeParse(one(params, "to"));
-  if (from.success && to.success && from.data <= to.data) {
-    const start = new Date(`${from.data}T00:00:00Z`);
-    // `to` is a day the user can see, so include all of it.
-    const end = new Date(Date.parse(`${to.data}T00:00:00Z`) + 86_400_000);
-    if (end.getTime() - start.getTime() <= 400 * 86_400_000) return { ...common, from: start, to: end, range: "custom" };
-  }
+  const custom = customRange(one(params, "from"), one(params, "to"));
+  if (custom && "start" in custom) return { ...common, from: custom.start, to: custom.end, range: "custom" };
   const preset = RANGES.find((r) => r.value === one(params, "range")) ?? RANGES.find((r) => r.value === DEFAULT_RANGE)!;
   return { ...common, from: new Date(now.getTime() - preset.hours * 3_600_000), to: now, range: preset.value };
 }

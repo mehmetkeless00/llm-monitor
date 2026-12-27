@@ -17,11 +17,11 @@
     "start": "pnpm --filter web start",
     "worker": "pnpm --filter web worker",
     "lint": "pnpm --filter web lint",
-    "typecheck": "pnpm -r typecheck",
+    "typecheck": "pnpm --filter @llm-monitor/sdk build && pnpm -r typecheck",
     "test:unit": "pnpm --filter web test:unit",
     "test:integration": "pnpm --filter web test:integration",
     "test:sdk": "pnpm --filter @llm-monitor/sdk test",
     "test:python": "cd packages/sdk-python && python3 -m unittest discover -s tests",
-    "test:e2e": "pnpm --filter web test:e2e"
+    "test:e2e": "pnpm build && pnpm --filter web test:e2e"
   }
 }

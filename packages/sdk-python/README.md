@@ -50,7 +50,10 @@ trace.end()
 prompt = monitor.get_prompt("support-answer")  # Published version, cached for a minute
 if prompt:
     messages = prompt.render(question=question)
-    monitor.record_generation(model=model, input=messages, output=text, prompt_version_id=prompt.version_id)
+    monitor.record_generation(
+        provider="openai", model=model, input=messages, output=text,
+        input_tokens=input_tokens, output_tokens=output_tokens, prompt_version_id=prompt.version_id,
+    )
 ```
 
 `get_prompt` is the one method besides `flush` and `shutdown` that waits for the server. When the server cannot be reached it returns the last known version, or `None`, so keep a default in your code.

@@ -6,6 +6,7 @@ import type { Json, JsonObject } from "@/server/db/schema";
 import { createDatasetAction, deleteDatasetAction, deleteItemAction, importItemsAction, saveItemAction, updateDatasetAction } from "@/server/actions/datasets";
 import { plural } from "@/lib/format";
 import { readField, showField } from "@/lib/json-field";
+import { MAX_UPLOAD_BYTES, TOO_LARGE, tooLarge } from "@/lib/upload";
 import { Button } from "../ui/button";
 import { ConfirmButton } from "../ui/confirm";
 import { Dialog } from "../ui/dialog";
@@ -162,6 +163,7 @@ export function ImportItems({ datasetId }: { datasetId: string }) {
   const [text, setText] = useState("");
   const [fileProblem, setFileProblem] = useState<string>();
   const { run, pending, message, reset } = useAction();
+  const problem = tooLarge(text) ? TOO_LARGE : message;
   return (
     <Dialog
       open={open}
@@ -181,9 +183,9 @@ export function ImportItems({ datasetId }: { datasetId: string }) {
         submit="Import items"
         pendingLabel="Importing…"
         pending={pending}
-        fields={message ? { json: message } : {}}
+        fields={problem ? { json: problem } : {}}
         onCancel={() => setOpen(false)}
-        action={() => run(() => importItemsAction(datasetId, text), { inline: true, success: ({ added }) => `${plural(added, "item")} imported`, onSuccess: () => setOpen(false) })}
+        action={() => !tooLarge(text) && run(() => importItemsAction(datasetId, text), { inline: true, success: ({ added }) => `${plural(added, "item")} imported`, onSuccess: () => setOpen(false) })}
       >
         <Field label="File" error={fileProblem}>
           {(control) => (
@@ -195,14 +197,14 @@ export function ImportItems({ datasetId }: { datasetId: string }) {
               onChange={async (event) => {
                 const file = event.target.files?.[0];
                 if (!file) return;
-                if (file.size > 8_000_000) return setFileProblem("The file is too large. Import at most 4 million characters at a time.");
+                if (file.size > MAX_UPLOAD_BYTES) return setFileProblem(TOO_LARGE);
                 setFileProblem(undefined);
                 setText(await file.text());
               }}
             />
           )}
         </Field>
-        <TextArea label="JSON" mono rows={12} value={text} onChange={(event) => setText(event.target.value)} error={message} spellCheck={false} hint={<>A list of items, up to 1,000. Only the input is required: <code className="font-mono">{EXAMPLE}</code></>} required />
+        <TextArea label="JSON" mono rows={12} value={text} onChange={(event) => setText(event.target.value)} error={problem} spellCheck={false} hint={<>A list of items, up to 1,000. Only the input is required: <code className="font-mono">{EXAMPLE}</code></>} required />
       </Form>
     </Dialog>
   );

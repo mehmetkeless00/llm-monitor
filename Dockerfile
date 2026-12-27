@@ -9,7 +9,8 @@ COPY packages/sdk-ts/package.json packages/sdk-ts/
 RUN pnpm install --frozen-lockfile
 COPY packages/sdk-ts packages/sdk-ts
 COPY apps/web apps/web
-RUN pnpm --filter web build && pnpm --filter web build:scripts
+# The web type check includes tests that import the built SDK.
+RUN pnpm build && pnpm --filter web build:scripts
 
 # One image for the app, the worker and the migrations; the command decides.
 FROM node:22-bookworm-slim

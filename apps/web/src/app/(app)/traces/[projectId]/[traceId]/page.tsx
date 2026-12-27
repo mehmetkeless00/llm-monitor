@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { PageHeader } from "@/components/page-header";
 import { TraceView } from "@/components/traces/trace-view";
@@ -92,8 +93,8 @@ export default async function TracePage({ params, searchParams }: { params: Prom
             ["Output tokens", count(trace.outputTokens)],
             ["Model calls", count(trace.modelCallCount)],
             ["Failed spans", trace.errorCount ? <span className="font-medium text-danger">{count(trace.errorCount)}</span> : "0"],
-            ...(trace.userId ? ([["User", trace.userId]] as [string, React.ReactNode][]) : []),
-            ...(trace.sessionId ? ([["Session", trace.sessionId]] as [string, React.ReactNode][]) : []),
+            ...(trace.userId ? ([["User", <Related key="user" param="user" value={trace.userId} />]] as [string, React.ReactNode][]) : []),
+            ...(trace.sessionId ? ([["Session", <Related key="session" param="session" value={trace.sessionId} />]] as [string, React.ReactNode][]) : []),
             ...(trace.tags.length
               ? ([["Tags", <span key="tags" className="flex flex-wrap gap-1">{trace.tags.map((tag) => <Tag key={tag} className="max-w-full"><span className="truncate">{tag}</span></Tag>)}</span>]] as [string, React.ReactNode][])
               : []),
@@ -128,3 +129,10 @@ export default async function TracePage({ params, searchParams }: { params: Prom
     </>
   );
 }
+
+/** Leads to the other traces of the same user or session. */
+const Related = ({ param, value }: { param: "user" | "session"; value: string }) => (
+  <Link href={`/traces?range=90d&${param}=${encodeURIComponent(value)}`} title={`All traces of this ${param}`} className="text-accent underline underline-offset-4">
+    {value}
+  </Link>
+);

@@ -1,0 +1,1 @@
+ALTER TABLE "dataset_items" ADD COLUMN "edited_at" timestamp with time zone;
