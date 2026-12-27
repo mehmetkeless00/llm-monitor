@@ -7,7 +7,7 @@ import { auditLogs, users, type JsonObject } from "../db/schema";
 /** Pass the caller's transaction, so a change and its record are stored together. Never put a secret in `detail`. */
 export async function recordAudit(
   tx: Executor,
-  ctx: AuthContext,
+  ctx: Pick<AuthContext, "orgId" | "userId">,
   action: string,
   target: { type: string; id: string },
   detail: JsonObject = {},

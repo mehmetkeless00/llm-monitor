@@ -4,10 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "next dev -p 3100",
+    "dev": "next dev -p 3100 -H 127.0.0.1",
     "build": "next build",
     "build:scripts": "node scripts/build.mjs",
-    "start": "next start -p 3100",
+    "start": "next start -p 3100 -H 127.0.0.1",
     "worker": "tsx --env-file-if-exists=../../.env --conditions=react-server src/worker/main.ts",
     "lint": "eslint .",
     "typecheck": "next typegen && tsc --noEmit",

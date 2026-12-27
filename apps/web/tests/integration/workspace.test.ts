@@ -187,7 +187,7 @@ describe("members", () => {
     expect((await listMembers(t.ctx)).map((m) => [m.role, m.isYou])).toEqual([["owner", true], ["admin", false]]);
     await removeMember(t.ctx, added.userId);
     expect(await readSession(session.token)).toBeNull();
-    expect(await actions()).toEqual(["member.removed", "member.role_changed", "member.added"]);
+    expect(await actions()).toEqual(["member.removed", "member.role_changed", "session.started", "member.added"]);
     expect(JSON.stringify(await listAudit(t.ctx))).not.toContain(password);
   });
 

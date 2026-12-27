@@ -288,6 +288,10 @@ export class LLMMonitor {
       this.#warn("url", "baseUrl must be an http or https address. Nothing will be sent.");
       return;
     }
+    // Names without a dot are this machine or a container network.
+    if (/^http:\/\/(?!127\.|\[::1\]|[^.:/]+(?:[:/]|$))/.test(address)) {
+      this.#warn("http", "The API key and all content travel unencrypted. Use an https address for baseUrl.");
+    }
     this.#apiKey = apiKey;
     this.#url = address.replace(/\/+$/, "");
     this.#transport = new Transport({

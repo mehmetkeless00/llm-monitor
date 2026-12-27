@@ -20,13 +20,14 @@ const schema = z.object({
   DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
   TRUST_PROXY: flag(false),
   INGEST_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).default(600),
+  INGEST_EVENTS_PER_MINUTE: z.coerce.number().int().min(500).default(60_000),
   INGEST_MAX_BODY_BYTES: z.coerce.number().int().min(1024).max(32 * 1024 * 1024).default(4 * 1024 * 1024),
   OLLAMA_BASE_URL: optional,
   OPENAI_API_KEY: optional,
   OPENAI_BASE_URL: optional,
   ANTHROPIC_API_KEY: optional,
   GEMINI_API_KEY: optional,
-  SETUP_TOKEN: optional,
+  SETUP_TOKEN: optional.refine((value) => !value || value.length >= 16, "SETUP_TOKEN must be at least 16 characters."),
 });
 
 export type Env = z.infer<typeof schema>;

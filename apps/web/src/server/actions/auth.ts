@@ -3,14 +3,17 @@
 import { redirect } from "next/navigation";
 import type { ActionResult } from "@/lib/action-result";
 import * as accounts from "../auth/accounts";
-import { clientIp, endSession, startSession } from "../auth/current";
+import { clientIp, deviceToken, endSession, rememberDevice, startSession } from "../auth/current";
 import { runAction } from "../lib/action";
 
 const text = (form: FormData, name: string) => String(form.get(name) ?? "");
 
 export async function loginAction(_: ActionResult | null, form: FormData): Promise<ActionResult> {
   return runAction("login", async () => {
-    await startSession(await accounts.login({ email: text(form, "email"), password: text(form, "password") }, await clientIp()));
+    const credentials = { email: text(form, "email"), password: text(form, "password") };
+    const session = await accounts.login(credentials, await clientIp(), await deviceToken());
+    await startSession(session);
+    await rememberDevice(session.device);
     redirect("/overview");
   });
 }

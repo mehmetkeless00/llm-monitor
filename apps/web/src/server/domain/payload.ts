@@ -2,6 +2,8 @@ import type { Json, JsonObject } from "../db/schema";
 
 export const TOO_DEEP = "[TRUNCATED:depth]";
 const MAX_DEPTH = 32;
+/** Later keys of an object are dropped, with a marker. */
+const MAX_KEYS = 1_000;
 
 /** PostgreSQL text and jsonb refuse NUL, and UTF-8 has no form for half a surrogate pair. */
 export const cleanString = (value: string): string => value.replaceAll("\u0000", "\uFFFD").toWellFormed();
@@ -26,10 +28,13 @@ export function cleanJson(value: unknown, maxString: number, depth = 0): Json {
   if (typeof value !== "object") return null;
   if (depth >= MAX_DEPTH) return TOO_DEEP;
   if (Array.isArray(value)) return value.map((item) => cleanJson(item, maxString, depth + 1));
+  const all = Object.entries(value);
+  const kept = all
+    .slice(0, MAX_KEYS)
+    .map(([name, item]): [string, Json] => [cutString(cleanString(name), 500), cleanJson(item, maxString, depth + 1)]);
+  if (all.length > MAX_KEYS) kept.push(["_truncated", `[TRUNCATED: ${all.length} keys originally]`]);
   // fromEntries defines own properties, so a "__proto__" key stays plain data.
-  return Object.fromEntries(
-    Object.entries(value).map(([name, item]) => [cutString(cleanString(name), 500), cleanJson(item, maxString, depth + 1)]),
-  );
+  return Object.fromEntries(kept);
 }
 
 /**

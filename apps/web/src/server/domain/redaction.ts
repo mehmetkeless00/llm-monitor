@@ -12,7 +12,7 @@ type Rule = { hint: RegExp; pattern: RegExp; replace: (match: string, ...groups:
 const mark = (type: string) => `[REDACTED:${type}]`;
 const whole = (type: string) => () => mark(type);
 const secretWords =
-  "password|passwd|passphrase|pwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|(?:access|auth|refresh|id|session|bearer|bot)[_-]?token|credentials?";
+  "password|passwd|passphrase|pwd|şifre|sifre|parola|account[_-]?key|secret|api[_-]?key|access[_-]?key|private[_-]?key|(?:access|auth|refresh|id|session|bearer|bot)[_-]?token|credentials?";
 
 // `hint` is a cheap test that lets most text skip the pattern.
 const RULES: Rule[] = [
@@ -154,6 +154,10 @@ export function redactString(text: string): { value: string; count: number } {
   return { value, count };
 }
 
+/** Ids cannot be masked without breaking links, so one that holds a credential is refused instead. */
+export const holdsCredential = (text: string): boolean =>
+  /\[REDACTED:(?:private_key|credentials|jwt|api_key|aws_key|token|secret)\]/.test(redactString(text).value);
+
 const SENSITIVE_KEY =
   /(?:^|_)(?:password|passwd|passphrase|passcode|pwd|secrets?|authorization|cookies?|credentials?|api_?keys?|access_?keys?|private_?keys?|signing_?keys?|encryption_?keys?|connection_?string|jwt|ssn|cvv|cvc)(?:_|$)|^auth$/;
 const TOKEN_KEY = /(?:^|_)(?:token|accesstoken|authtoken)$/;
@@ -199,11 +203,18 @@ export function redact(input: Json): { value: Json; count: number } {
     if (depth >= MAX_DEPTH) return "[TRUNCATED:depth]";
     if (Array.isArray(value)) return value.map((item) => walk(item, secret, depth + 1));
     const entries = new Map<string, Json>();
+    const nextSuffix = new Map<string, number>();
     for (const [key, item] of Object.entries(value)) {
       const name = text(key);
-      // Two masked keys would collide and lose a value.
+      // Two masked keys would collide and lose a value. The next number is remembered:
+      // counting up from 2 for each of many equal names would take quadratic time.
       let unique = name;
-      for (let n = 2; entries.has(unique); n++) unique = `${name} (${n})`;
+      if (entries.has(unique)) {
+        let n = nextSuffix.get(name) ?? 2;
+        do unique = `${name} (${n++})`;
+        while (entries.has(unique));
+        nextSuffix.set(name, n);
+      }
       if (typeof item === "number" && PASSWORD_KEY.test(snake(key.slice(0, 200)))) {
         count++;
         entries.set(unique, mark("secret"));

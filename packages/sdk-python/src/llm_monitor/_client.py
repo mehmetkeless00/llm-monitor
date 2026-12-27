@@ -396,6 +396,9 @@ class LLMMonitor:
             return self._warn("key", "The API key has characters that are not valid. Nothing will be sent.")
         if not re.fullmatch(r"https?://[^/?#@\s]+(/[^?#\s]*)?", address):
             return self._warn("url", "base_url must be an http or https address. Nothing will be sent.")
+        # Names without a dot are this machine or a container network.
+        if re.match(r"http://(?!127\.|\[::1\]|[^.:/]+(?:[:/]|$))", address):
+            self._warn("http", "The API key and all content travel unencrypted. Use an https address for base_url.")
         self._api_key = key
         self._url = address.rstrip("/")
         self._transport = Transport(

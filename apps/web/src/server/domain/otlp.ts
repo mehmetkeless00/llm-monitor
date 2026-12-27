@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Json, JsonObject } from "../db/schema";
+import { cleanJson } from "./payload";
+import { redactString } from "./redaction";
 import type { SpanKind } from "./telemetry";
 
 /**
@@ -17,8 +19,9 @@ export type OtlpResult = {
 type Bag = Record<string, unknown>;
 const bag = (value: unknown): Bag => (typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Bag) : {});
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+/** Masks a text before cutting it: half a key would no longer look like one. */
 const str = (value: unknown, max: number): string | undefined =>
-  typeof value === "string" && value !== "" ? value.slice(0, max) : undefined;
+  typeof value !== "string" || value === "" ? undefined : value.length <= max ? value : redactString(value.slice(0, max + 4_000)).value.slice(0, max);
 
 /** OTLP writes 64-bit integers as strings; receivers must accept both forms. */
 function int(value: unknown): number | undefined {
@@ -97,13 +100,25 @@ const CONTENT_KEYS = new Set([
   "gen_ai.retrieval.query.text",
   "gen_ai.retrieval.documents",
 ]);
-const INDEXED = /^gen_ai\.(prompt|completion)\.(\d{1,4})\.([\w.]{1,100})$/;
+/** Where OpenInference, the Vercel AI SDK and OpenLLMetry put prompts and answers. First match wins. */
+const OTHER_INPUT = ["ai.prompt.messages", "ai.prompt", "ai.toolCall.args", "traceloop.entity.input", "input.value"];
+const OTHER_OUTPUT = ["ai.response.text", "ai.response.toolCalls", "ai.response.object", "ai.toolCall.result", "traceloop.entity.output", "output.value"];
+for (const key of [...OTHER_INPUT, ...OTHER_OUTPUT]) CONTENT_KEYS.add(key);
+const INDEXED = /^(?:gen_ai\.(prompt|completion)|llm\.(input|output)_messages)\.(\d{1,4})\.(?:message\.)?([\w.]{1,100})$/;
+
+/**
+ * The only attributes kept when a project stores no payloads. A list of what is
+ * safe, because any library may put a prompt under a name nobody here has heard of.
+ */
+const SAFE_WITHOUT_CONTENT =
+  /^(?:resource\.(?:service|deployment)\.[\w.]+|otel\.scope\.name|gen_ai\.(?:system|provider\.name|operation\.name|conversation\.id|output\.type|agent\.(?:id|name|version)|tool\.(?:name|type|call\.id)|request\.[\w.]+|response\.(?:id|model|finish_reasons|time_to_first_chunk)|usage\.[\w.]+)|error\.type|exception\.type|server\.(?:address|port)|http\.(?:request\.method|response\.status_code|method|status_code)|db\.system(?:\.name)?|rpc\.(?:system|service|method)|llm\.(?:model_name|provider|system|token_count\.[\w.]+)|openinference\.span\.kind|traceloop\.span\.kind)$/;
 
 /** Span attributes can only hold text in some SDKs, so structured content often arrives as a JSON string. */
 function parsed(value: Json | undefined): Json | undefined {
   if (typeof value !== "string" || !/^\s*[[{]/.test(value)) return value;
   try {
-    return JSON.parse(value) as Json;
+    // The text can hide any nesting, and every later step recurses.
+    return cleanJson(JSON.parse(value), Infinity);
   } catch {
     return value;
   }
@@ -114,9 +129,13 @@ function indexed(attrs: Map<string, Json>, kind: "prompt" | "completion"): Json 
   const messages = new Map<number, JsonObject>();
   for (const [key, value] of attrs) {
     const match = INDEXED.exec(key);
-    if (match?.[1] !== kind) continue;
-    const index = Number(match[2]);
-    messages.set(index, Object.fromEntries([...Object.entries(messages.get(index) ?? {}), [match[3]!, value]]));
+    const side = match?.[1] ?? (match?.[2] === "input" ? "prompt" : "completion");
+    if (!match || side !== kind) continue;
+    const index = Number(match[3]);
+    const message = messages.get(index) ?? {};
+    // Defined, not assigned: a field may be called "__proto__".
+    Object.defineProperty(message, match[4]!, { value, enumerable: true, configurable: true, writable: true });
+    messages.set(index, message);
   }
   if (!messages.size) return undefined;
   return [...messages].sort(([a], [b]) => a - b).map(([, message]) => message);
@@ -124,23 +143,26 @@ function indexed(attrs: Map<string, Json>, kind: "prompt" | "completion"): Json 
 
 function content(attrs: Map<string, Json>): { input?: Json; output?: Json } {
   const get = (key: string) => parsed(attrs.get(key));
+  const first = (keys: string[]) => get(keys.find((key) => attrs.has(key)) ?? "");
   let input =
     get("gen_ai.input.messages") ??
     get("gen_ai.prompt") ??
     indexed(attrs, "prompt") ??
     get("gen_ai.tool.call.arguments") ??
-    get("gen_ai.retrieval.query.text");
+    get("gen_ai.retrieval.query.text") ??
+    first(OTHER_INPUT);
   const system = get("gen_ai.system_instructions");
   if (system !== undefined) {
-    const first = { role: "system", ...(Array.isArray(system) ? { parts: system } : { content: system }) };
-    input = Array.isArray(input) ? [first, ...input] : input === undefined ? [first] : [first, { role: "user", content: input }];
+    const opening = { role: "system", ...(Array.isArray(system) ? { parts: system } : { content: system }) };
+    input = Array.isArray(input) ? [opening, ...input] : input === undefined ? [opening] : [opening, { role: "user", content: input }];
   }
   const output =
     get("gen_ai.output.messages") ??
     get("gen_ai.completion") ??
     indexed(attrs, "completion") ??
     get("gen_ai.tool.call.result") ??
-    get("gen_ai.retrieval.documents");
+    get("gen_ai.retrieval.documents") ??
+    first(OTHER_OUTPUT);
   return { input, output };
 }
 
@@ -151,17 +173,32 @@ const eventId = (scope: string, body: JsonObject) =>
 const compact = (entries: Record<string, Json | undefined>): JsonObject =>
   Object.fromEntries(Object.entries(entries).filter((entry): entry is [string, Json] => entry[1] !== undefined));
 
-export function otlpToEvents(request: unknown): OtlpResult {
+/** Exporters send 512 spans at a time by default. */
+export const MAX_OTLP_SPANS = 5_000;
+export class TooManySpans extends Error {}
+
+/** Resource attributes are copied into every span, so they are cut once, before the copying. */
+function resourceMetadata(value: unknown): [string, Json][] {
+  const kept: [string, Json][] = [];
+  for (const [key, item] of attributes(value)) {
+    if (kept.length >= 8) break;
+    if (key.length > 100 || !/^(?:service\.|deployment\.environment)/.test(key)) continue;
+    kept.push([`resource.${key}`, typeof item === "string" ? (str(item, 200) ?? "") : item !== null && typeof item === "object" ? "[TRUNCATED]" : item]);
+  }
+  return kept;
+}
+
+export function otlpToEvents(request: unknown, { captureContent = true }: { captureContent?: boolean } = {}): OtlpResult {
   const result: OtlpResult = { events: [], spanCount: 0, rejected: 0, problem: null };
   const traces = new Map<string, JsonObject>();
 
   for (const resourceSpans of list(bag(request).resourceSpans)) {
-    const resource = attributes(bag(bag(resourceSpans).resource).attributes);
+    const resource = resourceMetadata(bag(bag(resourceSpans).resource).attributes);
     for (const scopeSpans of list(bag(resourceSpans).scopeSpans)) {
       const scope = str(bag(bag(scopeSpans).scope).name, 200);
       for (const item of list(bag(scopeSpans).spans)) {
-        result.spanCount++;
-        const span = readSpan(bag(item), resource, scope);
+        if (++result.spanCount > MAX_OTLP_SPANS) throw new TooManySpans();
+        const span = readSpan(bag(item), resource, scope, captureContent);
         if (typeof span === "string") {
           result.rejected++;
           result.problem ??= span;
@@ -178,7 +215,7 @@ export function otlpToEvents(request: unknown): OtlpResult {
   return result;
 }
 
-function readSpan(span: Bag, resource: Map<string, Json>, scope: string | undefined) {
+function readSpan(span: Bag, resource: [string, Json][], scope: string | undefined, captureContent: boolean) {
   const traceId = String(span.traceId ?? "").toLowerCase();
   const id = String(span.spanId ?? "").toLowerCase();
   if (!/^[0-9a-f]{32}$/.test(traceId) || /^0+$/.test(traceId)) return "traceId must be 32 hex digits.";
@@ -219,12 +256,11 @@ function readSpan(span: Bag, resource: Map<string, Json>, scope: string | undefi
   const errorType = str(attrs.get("error.type"), 200) ?? exceptionType;
   const errorMessage = str(otelStatus.message, 100_000) ?? exceptionMessage;
 
-  const metadata: [string, Json][] = [];
-  for (const [key, value] of resource) {
-    if (/^(service\.|deployment\.environment)/.test(key)) metadata.push([`resource.${key}`, value]);
-  }
+  const metadata = [...resource];
   if (scope) metadata.push(["otel.scope.name", scope]);
-  for (const [key, value] of attrs) if (!CONTENT_KEYS.has(key) && !INDEXED.test(key)) metadata.push([key, value]);
+  for (const [key, value] of attrs) {
+    if (captureContent ? !CONTENT_KEYS.has(key) && !INDEXED.test(key) : SAFE_WITHOUT_CONTENT.test(key)) metadata.push([key, value]);
+  }
 
   const body = compact({
     id,
@@ -243,7 +279,7 @@ function readSpan(span: Bag, resource: Map<string, Json>, scope: string | undefi
     outputTokens,
     error: failed ? compact({ type: errorType, message: errorMessage }) : undefined,
     metadata: metadata.length ? Object.fromEntries(metadata) : undefined,
-    ...content(attrs),
+    ...(captureContent ? content(attrs) : {}),
   });
   // The root span speaks for the trace; conversation and user ids may sit on any span.
   const trace = compact({

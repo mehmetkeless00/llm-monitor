@@ -5,6 +5,11 @@ import { AppError } from "./errors";
 
 export type RateLimit = { limit: number; remaining: number; resetSeconds: number };
 
+/** Forgets a counter, for limits that should count failures only. */
+export async function clearRateLimit(key: string): Promise<void> {
+  await db().execute(sql`delete from rate_limits where key = ${key}`);
+}
+
 /** Fixed window, counted in PostgreSQL so several app instances share one limit. */
 export async function rateLimit(key: string, limit: number, windowSeconds: number, cost = 1): Promise<RateLimit> {
   const window = sql`make_interval(secs => ${windowSeconds})`;

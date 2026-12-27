@@ -6,7 +6,7 @@ Base path `/api/v1`. Every endpoint except `/health` needs a project API key:
 Authorization: Bearer llmm_...
 ```
 
-A key belongs to one project and one environment. Everything sent with it is stored there, and it can read nothing else.
+A key belongs to one project and one environment. Everything sent with it is stored there. It can also read the prompts, drafts included, and the datasets of its project. There are no narrower keys, so keep them on servers.
 
 ## Errors
 
@@ -30,7 +30,7 @@ Every response carries `X-Request-Id`.
 
 ## POST /ingest
 
-Accepts 1 to 500 events. The default body limit is 4 MB.
+Accepts 1 to 500 events. The default body limit is 4 MB. By default a key may send 600 requests and 60,000 events per minute.
 
 ```json
 {
@@ -85,7 +85,7 @@ Do not resend rejected events unchanged.
 
 ## POST /otlp/v1/traces
 
-OpenTelemetry traces over HTTP in the JSON encoding (`OTEL_EXPORTER_OTLP_PROTOCOL=http/json`), with or without gzip. Protobuf is answered with `415`. Spans that follow the `gen_ai.*` semantic conventions become model calls with tokens and cost; other spans keep their place in the trace. The answer uses the OTLP `partialSuccess` form.
+OpenTelemetry traces over HTTP in the JSON encoding (`OTEL_EXPORTER_OTLP_PROTOCOL=http/json`), with or without gzip. Protobuf is answered with `415`, and more than 5,000 spans in one request with `413`. Spans that follow the `gen_ai.*` semantic conventions become model calls with tokens and cost; other spans keep their place in the trace. The answer uses the OTLP `partialSuccess` form.
 
 ```
 OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://your-host/api/v1/otlp/v1/traces

@@ -81,7 +81,7 @@ export async function listPrompts(
   filter: { search?: string; tag?: string } = {},
 ): Promise<{ prompts: PromptSummary[]; tags: string[] }> {
   await requireProject(ctx, projectId, "read");
-  const search = filter.search?.trim().slice(0, 200);
+  const search = filter.search && cleanString(filter.search.trim().slice(0, 200));
   const tag = filter.tag?.trim().toLowerCase();
   const [list, tags] = await Promise.all([
     db().execute<PromptRow>(sql`
@@ -156,7 +156,7 @@ export async function getPromptBySlug(ctx: ApiKeyContext, slug: string, version?
     .where(
       and(
         eq(prompts.projectId, ctx.projectId),
-        eq(prompts.slug, slug.slice(0, 200)),
+        eq(prompts.slug, cleanString(slug.slice(0, 200))),
         version === undefined ? eq(promptVersions.status, "published") : eq(promptVersions.version, version),
       ),
     );

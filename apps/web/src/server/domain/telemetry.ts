@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { costSource, Json, JsonObject, runStatus, spanKind } from "../db/schema";
 import { cleanJson, cleanString, cutString, truncateJson } from "./payload";
-import { redact, redactString } from "./redaction";
+import { holdsCredential, redact, redactString } from "./redaction";
 
 export type RunStatus = (typeof runStatus.enumValues)[number];
 export type SpanKind = (typeof spanKind.enumValues)[number];
@@ -14,12 +14,17 @@ export const MAX_METADATA_BYTES = 32 * 1024;
 /** What repeated updates may add up to. Later keys are dropped past this. */
 const MAX_MERGED_METADATA_BYTES = 128 * 1024;
 const MAX_ERROR_CHARS = 8_000;
+/** What is masked before an error message is cut to its final length. */
+const MAX_RAW_ERROR_CHARS = 64_000;
 const MAX_INT = 2_147_483_647;
 const HOUR = 3_600_000;
 
 // --- What clients may send (docs/API.md) -----------------------------------
 
-const idSchema = z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/, "Use 1 to 128 letters, digits, or _ - . :");
+const idSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9_.:-]{1,128}$/, "Use 1 to 128 letters, digits, or _ - . :")
+  .refine((id) => !holdsCredential(id), "This looks like a credential. Do not use one as an id.");
 const text = (max: number) => z.string().max(max).transform(cleanString);
 const time = z.iso
   .datetime({ offset: true, message: "Use an ISO 8601 time with a zone, such as 2026-01-01T10:00:00.000Z." })
@@ -70,7 +75,8 @@ export const spanBodySchema = z
     inputTokens: count.optional(),
     cachedInputTokens: count.optional(),
     outputTokens: count.optional(),
-    costUsd: z.number().min(0).max(1_000_000).optional(),
+    // Low enough that no trace total can overflow its column.
+    costUsd: z.number().min(0).max(10_000).optional(),
     error: z.strictObject({ type: text(200).optional(), message: z.string().optional() }).optional(),
     metadata: metadata.optional(),
     input: z.unknown().optional(),
@@ -144,10 +150,14 @@ export function prepareSpan(body: SpanBody, policy: CapturePolicy) {
   return {
     ...rest,
     name: maskText(body.name, policy),
+    provider: maskText(body.provider, policy),
+    model: maskText(body.model, policy),
     error: body.error && {
       type: maskText(body.error.type, policy),
       message:
-        message === undefined ? undefined : maskText(cutString(cleanString(message), MAX_ERROR_CHARS), policy),
+        message === undefined
+          ? undefined
+          : cutString(maskText(cutString(cleanString(message), MAX_RAW_ERROR_CHARS), policy)!, MAX_ERROR_CHARS),
     },
     metadata: prepareMetadata(body.metadata, policy),
     payload,

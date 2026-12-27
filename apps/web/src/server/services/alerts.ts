@@ -8,6 +8,7 @@ import { alertEvents, alertMetric, alertRules, alertStatus, environments, projec
 import { AppError, notFound } from "../lib/errors";
 import { safeError } from "../lib/http";
 import { logger } from "../lib/logger";
+import { recordAudit } from "./audit";
 import { isUuid, num, numOrNull } from "./sql";
 
 export type AlertMetric = (typeof alertMetric.enumValues)[number];
@@ -125,6 +126,7 @@ export async function createAlertRule(ctx: AuthContext, projectId: string, input
   const data = createAlertRuleSchema.parse(input);
   await requireEnvironment(db(), project.id, data.environmentId);
   const [row] = await db().insert(alertRules).values({ ...data, projectId: project.id, createdBy: ctx.userId }).returning({ id: alertRules.id });
+  await recordAudit(db(), ctx, "alert_rule.created", { type: "alert_rule", id: row!.id }, { name: data.name });
   return readRule(db(), row!.id);
 }
 
@@ -146,6 +148,7 @@ export async function updateAlertRule(ctx: AuthContext, ruleId: string, input: z
       .set({ ...data, updatedAt: new Date(), ...(changed ? { lastValue: null, lastCheckedAt: null } : {}) })
       .where(eq(alertRules.id, rule.id));
     if (changed || !next.enabled) await resolveOpen(tx, rule.id, new Date());
+    await recordAudit(tx, ctx, "alert_rule.updated", { type: "alert_rule", id: rule.id }, { name: next.name, enabled: next.enabled });
     return readRule(tx, rule.id);
   });
 }
@@ -155,6 +158,7 @@ export async function deleteAlertRule(ctx: AuthContext, ruleId: string): Promise
   await db().transaction(async (tx) => {
     const rule = await ownedRule(tx, ctx, ruleId, "write");
     await tx.delete(alertRules).where(eq(alertRules.id, rule.id));
+    await recordAudit(tx, ctx, "alert_rule.deleted", { type: "alert_rule", id: rule.id }, { name: rule.name });
   });
 }
 

@@ -263,6 +263,9 @@ export const spanPayloads = pgTable(
     spanId: text("span_id").notNull(),
     input: jsonb("input").$type<Json>(),
     output: jsonb("output").$type<Json>(),
+    /** Size as text. The stored size is compressed and says little about the memory a reader needs. */
+    inputBytes: integer("input_bytes").notNull().default(0),
+    outputBytes: integer("output_bytes").notNull().default(0),
     /** How many values the server masked before storing. */
     redactions: integer("redactions").notNull().default(0),
   },

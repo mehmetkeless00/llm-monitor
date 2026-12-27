@@ -2,6 +2,7 @@ import "server-only";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { readableProjectIds, type AuthContext } from "../auth/context";
+import { cleanString } from "../domain/payload";
 import { db } from "../db/client";
 import { calculateCost, selectPrice } from "../domain/cost";
 import type { RunStatus } from "../domain/telemetry";
@@ -14,7 +15,7 @@ import { date, num, numOrNull, uuids } from "./sql";
 
 const DAY = 86_400_000;
 export const MAX_RANGE_DAYS = 400;
-const optionalText = z.string().trim().max(200).optional().transform((value) => value || undefined);
+const optionalText = z.string().trim().max(200).optional().transform((value) => (value ? cleanString(value) : undefined));
 
 export const analyticsFilterSchema = z
   .object({

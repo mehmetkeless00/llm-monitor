@@ -37,7 +37,7 @@ export const LIMITS = {
   expression: 1_000,
   rubric: 4_000,
   values: 50,
-  valueLength: 1_000,
+  valueLength: 500,
 } as const;
 
 const ignoreCase: EvaluatorField = { name: "ignoreCase", label: "Ignore case", kind: "boolean", required: false, default: false };

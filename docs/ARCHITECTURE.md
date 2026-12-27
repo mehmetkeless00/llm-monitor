@@ -39,7 +39,7 @@ A service that receives an id proves that it belongs to the caller before using 
 
 1. The API key is looked up by its HMAC. The limit for that key is counted.
 2. The body is read up to a byte limit, then each event is validated by itself. One bad event does not fail the batch.
-3. Inputs, outputs, metadata, errors and names are masked. If the project stores no payloads, inputs and outputs are dropped here. Nothing unmasked reaches the database.
+3. Inputs, outputs, metadata, errors and names are masked. If the project stores no payloads, inputs and outputs are dropped here. Masking runs before anything is stored; it works with patterns and cannot find everything ([SECURITY.md](SECURITY.md#redaction)).
 4. One transaction: claim the event ids, lock the traces in a fixed order, merge spans, calculate cost, save, recompute the trace totals.
 
 Because the event id is claimed in the same transaction as the data, a failed batch can be sent again and a repeated one changes nothing. Merging makes the order of events irrelevant.

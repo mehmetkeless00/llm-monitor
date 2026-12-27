@@ -82,6 +82,11 @@ export async function authenticateRequest(request: Request): Promise<ApiKeyConte
   return context;
 }
 
+/** The request limit says nothing about size, so events have a limit of their own. */
+export async function countEvents(ctx: ApiKeyContext, count: number): Promise<void> {
+  if (count) await rateLimit(`api:events:${ctx.apiKeyId}`, env().INGEST_EVENTS_PER_MINUTE, 60, count);
+}
+
 // --- Ingestion -------------------------------------------------------------------
 
 export type RejectedEvent = { index: number; id: string | null; issues: { path: string; message: string }[] };
@@ -397,10 +402,12 @@ async function savePayloads(tx: Executor, projectId: string, payloads: Map<strin
     redactions: payload.redactions,
   }));
   await tx.execute(sql`
-    insert into span_payloads as p (project_id, span_id, input, output, redactions)
+    insert into span_payloads as p (project_id, span_id, input, output, input_bytes, output_bytes, redactions)
     select ${projectId}::uuid, "id",
       case when "hasInput" then coalesce("input", 'null'::jsonb) end,
       case when "hasOutput" then coalesce("output", 'null'::jsonb) end,
+      case when "hasInput" then coalesce(octet_length("input"::text), 4) else 0 end,
+      case when "hasOutput" then coalesce(octet_length("output"::text), 4) else 0 end,
       "redactions"
     from json_to_recordset(${JSON.stringify(rows)}::json)
       as r("id" text, "input" jsonb, "output" jsonb, "hasInput" boolean, "hasOutput" boolean, "redactions" int)
@@ -408,6 +415,8 @@ async function savePayloads(tx: Executor, projectId: string, payloads: Map<strin
     on conflict (project_id, span_id) do update set
       input = coalesce(excluded.input, p.input),
       output = coalesce(excluded.output, p.output),
+      input_bytes = case when excluded.input is null then p.input_bytes else excluded.input_bytes end,
+      output_bytes = case when excluded.output is null then p.output_bytes else excluded.output_bytes end,
       redactions = excluded.redactions
         + case when excluded.input is null or excluded.output is null then p.redactions else 0 end`);
 }

@@ -3,9 +3,11 @@ import { randomUUID } from "node:crypto";
 import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 import type { ActionResult } from "@/lib/action-result";
+import { currentUser } from "../auth/current";
 import { AppError } from "./errors";
 import { safeError } from "./http";
 import { logger } from "./logger";
+import { rateLimit } from "./rate-limit";
 
 /**
  * Runs the body of a server action. Next.js itself refuses calls whose Origin
@@ -13,6 +15,9 @@ import { logger } from "./logger";
  */
 export async function runAction<T>(name: string, body: () => Promise<T>): Promise<ActionResult<T>> {
   try {
+    // Every change made in the browser passes here. Demo visitors share one account.
+    const user = await currentUser();
+    if (user) await rateLimit(`action:${user.userId}`, user.isDemo ? 120 : 300, 60);
     return { ok: true, data: await body() };
   } catch (error) {
     unstable_rethrow(error);

@@ -20,7 +20,7 @@ const MAX_LENGTH = 1_000;
 const MAX_NODES = 200;
 const MAX_DEPTH = 32;
 /** Characters read by all function calls of one evaluation. */
-const MAX_WORK = 5_000_000;
+const MAX_WORK = 1_000_000;
 
 type Token = { kind: "number" | "string" | "name" | "operator" | "end"; text: string; at: number };
 

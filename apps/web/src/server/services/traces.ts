@@ -5,10 +5,11 @@ import { readableProjectIds, requireProject, type AuthContext } from "../auth/co
 import { db } from "../db/client";
 import { runStatus, spanKind, type Json, type JsonObject } from "../db/schema";
 import type { CostSource, RunStatus, SpanKind } from "../domain/telemetry";
+import { cleanString } from "../domain/payload";
 import { AppError, notFound } from "../lib/errors";
 import { date, dateOrNull, likePattern, num, numOrNull, uuids } from "./sql";
 
-const optionalText = z.string().trim().max(200).optional().transform((value) => value || undefined);
+const optionalText = z.string().trim().max(200).optional().transform((value) => (value ? cleanString(value) : undefined));
 
 /** Also fits URL search parameters: numbers and dates are read from strings, empty text means no filter. */
 export const traceFilterSchema = z.object({
@@ -108,7 +109,7 @@ const traceColumns = sql`t.project_id, t.id, t.name, t.status, t.user_id, t.sess
   t.latency_ms, t.span_count, t.model_call_count, t.error_count, t.unpriced_count, t.input_tokens, t.output_tokens, t.cost_usd`;
 
 const cursorSchema = z.union([
-  z.strictObject({ at: z.string().regex(/^[\d :.+-]{10,40}$/), id: z.string().max(128), project: z.guid() }),
+  z.strictObject({ at: z.string().regex(/^[\d :.+-]{10,40}$/).refine((value) => !Number.isNaN(Date.parse(value))), id: z.string().regex(/^[\w.:-]{1,128}$/), project: z.guid() }),
   z.strictObject({ offset: z.number().int().min(1).max(100_000) }),
 ]);
 type Cursor = z.infer<typeof cursorSchema>;
@@ -280,14 +281,14 @@ export async function getTrace(ctx: AuthContext, projectId: string, traceId: str
     db().execute<SpanRow>(sql`
       with sized as (
         select s.*, y.span_id is not null as has_payload, coalesce(y.redactions, 0) as redactions,
-          coalesce(sum(coalesce(pg_column_size(y.input), 0) + coalesce(pg_column_size(y.output), 0))
-            over (order by s.started_at, s.id), 0) <= ${MAX_PAYLOAD_TOTAL} as fits
+          sum(coalesce(y.input_bytes, 0)::bigint + coalesce(y.output_bytes, 0)) over (order by s.started_at, s.id) <= ${MAX_PAYLOAD_TOTAL} as fits,
+          sum(octet_length(s.metadata::text)) over (order by s.started_at, s.id) <= ${MAX_PAYLOAD_TOTAL} as metadata_fits
         from spans s left join span_payloads y on y.project_id = s.project_id and y.span_id = s.id
         where s.project_id = ${project.id} and s.trace_id = ${traceId}
         order by s.started_at, s.id limit ${MAX_SPANS + 1})
       select s.id, s.parent_span_id, s.kind, s.name, s.status, s.provider, s.model, s.started_at, s.ended_at, s.latency_ms,
         s.ttft_ms, s.input_tokens, s.cached_input_tokens, s.output_tokens, s.cost_usd, s.cost_source, s.error_type,
-        s.error_message, s.metadata, v.id as prompt_version_id, p.id as prompt_id, p.name as prompt_name,
+        s.error_message, case when s.metadata_fits then s.metadata else '{"_truncated": "Left out: this trace is too large."}'::jsonb end as metadata, v.id as prompt_version_id, p.id as prompt_id, p.name as prompt_name,
         v.version as prompt_version, y.input, y.output, s.redactions,
         case when not s.has_payload then 'none' when s.fits then 'stored' else 'omitted' end as payload
       from sized s

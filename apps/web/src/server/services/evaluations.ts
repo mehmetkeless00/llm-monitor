@@ -28,6 +28,7 @@ import { env } from "../lib/env";
 import { AppError, notFound } from "../lib/errors";
 import { safeError } from "../lib/http";
 import { logger } from "../lib/logger";
+import { rateLimit } from "../lib/rate-limit";
 import { availableProviders, ProviderError, type Completion, type LlmProvider } from "../providers";
 import { recordAudit } from "./audit";
 import { itemColumns, MAX_VALUE_CHARS, pageOf, type Dataset, type DatasetItem, type Page } from "./datasets";
@@ -39,6 +40,9 @@ export const MAX_MODEL_RUN_ITEMS = 200;
 const CONCURRENCY = 2;
 /** A run that takes its worker down this often is given up, or it would do so for ever. */
 const MAX_ATTEMPTS = 5;
+/** Scoring in the request shares the process with everyone else, so it pauses often and ends early. */
+const SCORING_SLICE_MS = 15;
+const SCORING_BUDGET_MS = 5_000;
 
 const label = (max: number) => z.string().trim().max(max).transform(cleanString);
 const optionalLabel = (max: number) => label(max).optional().transform((value) => value || undefined);
@@ -155,6 +159,7 @@ type Plan = {
 export async function createRun(ctx: AuthContext, input: CreateRunInput): Promise<RunSummary> {
   // Access first: a caller without it learns nothing about the rest of the input.
   const dataset = await ownedDataset(ctx, String((input as { datasetId?: unknown } | null)?.datasetId ?? ""), "write");
+  await rateLimit(`eval-run:${ctx.userId}`, 60, 60);
   const data = createRunSchema.parse(input);
   const project = await requireProject(ctx, dataset.projectId, "write");
 
@@ -180,6 +185,8 @@ export async function createRun(ctx: AuthContext, input: CreateRunInput): Promis
   const items = await loadItems(dataset.id);
   const queued = data.target.source === "provider" || usesModel(data.evaluators);
   const id = queued ? await queueRun(plan, items) : await scoreNow(plan, items);
+  // These can cost money, so it is on record who started them.
+  if (queued) await recordAudit(db(), ctx, "evaluation.queued", { type: "eval_run", id }, { name: plan.name, providers: [...new Set(wanted)], items: items.length });
   return (await readRuns(sql`r.id = ${id}`))[0]!;
 }
 
@@ -250,18 +257,33 @@ const missingAnswer = (source: EvalTarget["source"]) =>
   source === "submitted" ? "No answer was submitted for this case." : "This case has no recorded answer.";
 const stored = (text: string | null, redact: boolean) => (text === null || !redact ? text : redactString(text).value);
 
+/** A judge may quote the answer, secrets included, in its reason. */
+const masked = (score: ItemScore, redact: boolean): ItemScore => ({
+  ...score,
+  details: score.details.map((detail) => ({ ...detail, reason: stored(detail.reason, redact) ?? "" })),
+});
+
 /** Scores in memory and stores run and results together, so a crash leaves nothing half done. */
 async function scoreNow(plan: Plan, items: DatasetItem[]): Promise<string> {
   checkItems(plan, items);
   const startedAt = new Date();
   const score = createScorer(plan.evaluators, plan.passThreshold);
   const outcomes: Outcome[] = [];
-  for (const [i, item] of items.entries()) {
-    // Lets the server answer other requests during a long run.
-    if (i % 20 === 19) await new Promise((resolve) => setImmediate(resolve));
+  let slice = performance.now();
+  let busy = 0;
+  for (const item of items) {
+    const spent = performance.now() - slice;
+    if (spent > SCORING_SLICE_MS) {
+      busy += spent;
+      if (busy > SCORING_BUDGET_MS) {
+        throw new AppError("invalid_request", "These evaluators take too long on this dataset. Use fewer or simpler ones, or shorter answers.");
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+      slice = performance.now();
+    }
     const output = plan.target.source === "submitted" ? plan.outputs.get(item.id) : item.recordedOutput;
     if (!output) outcomes.push(errored(item.id, missingAnswer(plan.target.source)));
-    else outcomes.push({ itemId: item.id, output: stored(output, plan.redact), ...(await score({ input: item.input, expected: item.expected, output })) });
+    else outcomes.push({ itemId: item.id, output: stored(output, plan.redact), ...masked(await score({ input: item.input, expected: item.expected, output }), plan.redact) });
   }
   return db().transaction(async (tx) => {
     const [run] = await tx
@@ -452,7 +474,7 @@ async function work(runId: string): Promise<void> {
         output = (source === "submitted" ? previous.get(item.id)?.output : item.recordedOutput) ?? "";
         if (!output) return errored(item.id, missingAnswer(source));
       }
-      const result = await score({ input: item.input, expected: item.expected, output });
+      const result = masked(await score({ input: item.input, expected: item.expected, output }), redact);
       return { itemId: item.id, output: stored(output, redact), latencyMs, ...result };
     };
 

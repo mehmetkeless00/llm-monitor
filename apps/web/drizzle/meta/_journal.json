@@ -15,6 +15,13 @@
       "when": 1798329632543,
       "tag": "0001_eval_run_attempts",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798330336838,
+      "tag": "0002_payload_bytes",
+      "breakpoints": true
     }
   ]
 }

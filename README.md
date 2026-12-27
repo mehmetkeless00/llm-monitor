@@ -23,7 +23,8 @@ You need Node.js 22.12+, pnpm and PostgreSQL 15+ binaries (or Docker, below). No
 ```bash
 pnpm install
 cp .env.example .env
-# put a value in AUTH_SECRET: openssl rand -hex 32
+# in .env: put a value in AUTH_SECRET (openssl rand -hex 32) and set DEMO_MODE=true
+chmod 600 .env
 
 pnpm db:up        # a private PostgreSQL in .local/pg, on 127.0.0.1:5545
 pnpm db:migrate
@@ -39,7 +40,8 @@ To use it with your own data, open http://localhost:3100/setup, create a workspa
 ### With Docker
 
 ```bash
-export AUTH_SECRET=$(openssl rand -hex 32) POSTGRES_PASSWORD=$(openssl rand -hex 16)
+export AUTH_SECRET=$(openssl rand -hex 32) POSTGRES_PASSWORD=$(openssl rand -hex 16) SETUP_TOKEN=$(openssl rand -hex 16)
+echo "Setup token: $SETUP_TOKEN"   # asked for at http://localhost:3100/setup
 docker compose up --build
 ```
 

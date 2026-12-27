@@ -9,7 +9,7 @@
 3. `APP_URL` set to the public `https://` address. This turns on `Secure` cookies and HSTS.
 4. A TLS proxy in front. Set `TRUST_PROXY=true` only if the proxy overwrites `X-Forwarded-For`; otherwise clients could choose their own address and avoid limits per IP.
 5. `DEMO_MODE=false`, and do not seed the demo workspace. In demo mode every visitor can sign in to it.
-6. `SETUP_TOKEN` set for the first start. Off localhost, `/setup` stays closed without it.
+6. `SETUP_TOKEN` (at least 16 characters) set for the first start. In production `/setup` stays closed without it.
 7. Exactly one migration run per release, before the new version starts.
 8. At least one worker. Without it alerts are not checked, old data is not deleted and model-based evaluations stay queued.
 
