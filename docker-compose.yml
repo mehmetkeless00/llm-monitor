@@ -24,6 +24,8 @@ x-app: &app
     GEMINI_API_KEY: ${GEMINI_API_KEY:-}
   security_opt: ["no-new-privileges:true"]
   cap_drop: [ALL]
+  # A leak or an attack restarts one container instead of starving the machine.
+  mem_limit: ${APP_MEMORY:-1g}
   read_only: true
   tmpfs: [/tmp]
 

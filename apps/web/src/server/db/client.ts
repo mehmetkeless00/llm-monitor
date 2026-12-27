@@ -20,6 +20,8 @@ export function pool(): Pool {
       connectionTimeoutMillis: 5_000,
       idleTimeoutMillis: 30_000,
       statement_timeout: 20_000,
+      // Above the limit of the server: ends the wait when the connection died without a word.
+      query_timeout: 25_000,
       options: "-c timezone=UTC",
     });
     created.on("error", (error) => logger.error({ message: error.message }, "idle database client failed"));

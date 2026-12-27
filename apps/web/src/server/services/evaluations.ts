@@ -20,7 +20,7 @@ import {
   type PromptMessage,
 } from "../db/schema";
 import { calculateCost, fromUnits, selectPrice, toUnits, type Price } from "../domain/cost";
-import { createScorer, EvaluatorError, evaluatorConfigsSchema, usesModel, withSharedBudget, type ItemScore } from "../domain/evaluators";
+import { createScorer, EvaluatorError, evaluatorConfigsSchema, nextTurn, usesModel, withSharedBudget, type ItemScore } from "../domain/evaluators";
 import { cleanString, isObject } from "../domain/payload";
 import { renderPrompt } from "../domain/prompt";
 import { redactString } from "../domain/redaction";
@@ -31,7 +31,7 @@ import { logger } from "../lib/logger";
 import { rateLimit } from "../lib/rate-limit";
 import { availableProviders, ProviderError, type Completion, type LlmProvider } from "../providers";
 import { recordAudit } from "./audit";
-import { itemColumns, MAX_VALUE_CHARS, pageOf, type Dataset, type DatasetItem, type Page } from "./datasets";
+import { itemColumns, MAX_DATASET_ITEMS, MAX_VALUE_CHARS, pageOf, type Dataset, type DatasetItem, type Page } from "./datasets";
 import { ownedDataset, ownedPromptVersion, ownedRun } from "./owned";
 import { date, dateOrNull, isUuid, num, numOrNull, uuids } from "./sql";
 
@@ -45,9 +45,11 @@ const SCORING_SLICE_MS = 15;
 const SCORING_BUDGET_MS = 5_000;
 /** For checking and compiling all evaluators of a request. */
 const CHECK_BUDGET_MS = 500;
+/** The worker blocks nobody, so a run that was accepted is not refused there on a slow machine. */
+const WORKER_CHECK_BUDGET_MS = 10_000;
 /** What one workspace may use of the web process in a minute, for checking and scoring together. */
 const SCORING_MS_PER_MINUTE = 15_000;
-const MAX_WAITING = 50;
+const MAX_WAITING = 100;
 const MAX_WAITING_PER_WORKSPACE = 10;
 
 const label = (max: number) => z.string().trim().max(max).transform(cleanString);
@@ -89,7 +91,7 @@ export const submitEvaluationSchema = z.strictObject({
   /** Names of what produced the answers, for comparison. Nothing is called. */
   provider: optionalLabel(100),
   model: optionalLabel(200),
-  outputs: z.array(z.strictObject({ itemId: z.string(), output: answer })).min(1, "Submit at least one answer.").max(1_000),
+  outputs: z.array(z.strictObject({ itemId: z.string(), output: answer })).min(1, "Submit at least one answer.").max(MAX_DATASET_ITEMS),
 });
 
 export type EvalStatus = "queued" | "running" | "completed" | "failed";
@@ -161,8 +163,20 @@ type Plan = {
 };
 
 type Clock = { ms: number };
-let turn: Promise<void> = Promise.resolve();
-const waiting = new Map<string, number>();
+/** Who waits, by workspace. The first workspace is next; after its turn it goes to the end. */
+const line = new Map<string, (() => void)[]>();
+let working = false;
+
+function nextInLine(): void {
+  const first = line.entries().next().value;
+  working = first !== undefined;
+  if (!first) return;
+  const [orgId, waiting] = first;
+  const start = waiting.shift()!;
+  line.delete(orgId);
+  if (waiting.length) line.set(orgId, waiting);
+  start();
+}
 
 /**
  * Runs CPU-heavy work, one piece at a time, and charges its time to the workspace.
@@ -170,16 +184,19 @@ const waiting = new Map<string, number>();
  * checked after the time of the one before it was charged.
  */
 async function scoringTurn<T>(orgId: string, work: (clock: Clock) => T | Promise<T>): Promise<T> {
-  const mine = waiting.get(orgId) ?? 0;
-  const all = [...waiting.values()].reduce((sum, n) => sum + n, 0);
-  if (mine >= MAX_WAITING_PER_WORKSPACE || all >= MAX_WAITING) {
-    throw new AppError("unavailable", "Too many evaluations are running. Try again in a moment.", { headers: { "retry-after": "5" } });
+  if (working) {
+    const mine = line.get(orgId) ?? [];
+    const all = [...line.values()].reduce((sum, { length }) => sum + length, 0);
+    if (mine.length >= MAX_WAITING_PER_WORKSPACE || all >= MAX_WAITING) {
+      throw new AppError("unavailable", "Too many evaluations are running. Try again in a moment.", { headers: { "retry-after": "5" } });
+    }
+    await new Promise<void>((resolve) => {
+      mine.push(resolve);
+      line.set(orgId, mine);
+    });
   }
-  waiting.set(orgId, mine + 1);
-  const before = turn;
-  let done!: () => void;
-  turn = new Promise((resolve) => (done = resolve));
-  await before;
+  // Set before any await, also by `nextInLine`, so nobody can slip in between.
+  working = true;
   const key = `eval-time:${orgId}`;
   const clock: Clock = { ms: 0 };
   try {
@@ -189,10 +206,7 @@ async function scoringTurn<T>(orgId: string, work: (clock: Clock) => T | Promise
     try {
       if (clock.ms >= 1) await rateLimit(key, Infinity, 60, Math.ceil(clock.ms));
     } finally {
-      const left = waiting.get(orgId)! - 1;
-      if (left) waiting.set(orgId, left);
-      else waiting.delete(orgId);
-      done();
+      nextInLine();
     }
   }
 }
@@ -216,6 +230,8 @@ export async function createRun(ctx: AuthContext, input: CreateRunInput): Promis
   // Access first: a caller without it learns nothing about the rest of the input.
   const dataset = await ownedDataset(ctx, String((input as { datasetId?: unknown } | null)?.datasetId ?? ""), "write");
   await rateLimit(`eval-run:${ctx.userId}`, 60, 60);
+  const outputs = (input as { outputs?: unknown } | null)?.outputs;
+  if (outputs && Object.keys(outputs).length > MAX_DATASET_ITEMS) throw new AppError("invalid_request", `Submit at most ${MAX_DATASET_ITEMS} answers.`);
   const data = await parseTimed(ctx.orgId, () => createRunSchema.parse(input));
   const project = await requireProject(ctx, dataset.projectId, "write");
 
@@ -321,6 +337,16 @@ const masked = (score: ItemScore, redact: boolean): ItemScore => ({
   details: score.details.map((detail) => ({ ...detail, reason: stored(detail.reason, redact) ?? "" })),
 });
 
+function prepareScorer({ evaluators, passThreshold }: Plan, deps: Parameters<typeof createScorer>[2]) {
+  try {
+    return withSharedBudget(CHECK_BUDGET_MS, () => createScorer(evaluators, passThreshold, deps));
+  } catch (error) {
+    // Checked before, but the clock can run out on a busy server.
+    if (error instanceof EvaluatorError || error instanceof z.ZodError) throw new AppError("invalid_request", "These evaluators are too complex. Use fewer or simpler ones.");
+    throw error;
+  }
+}
+
 async function scoreItems(plan: Plan, items: DatasetItem[], clock: Clock): Promise<Outcome[]> {
   let slice = performance.now();
   /** Lets others work. Only the time of this run is counted, not theirs. */
@@ -330,12 +356,12 @@ async function scoreItems(plan: Plan, items: DatasetItem[], clock: Clock): Promi
     if (clock.ms > SCORING_BUDGET_MS) {
       throw new AppError("invalid_request", "These evaluators take too long on this dataset. Use fewer or simpler ones, or shorter answers.");
     }
-    await new Promise((resolve) => setImmediate(resolve));
+    await nextTurn();
     slice = performance.now();
   };
   const outcomes: Outcome[] = [];
   try {
-    const score = createScorer(plan.evaluators, plan.passThreshold, { pause });
+    const score = prepareScorer(plan, { pause });
     for (const item of items) {
       if (performance.now() - slice > SCORING_SLICE_MS) await pause();
       const output = plan.target.source === "submitted" ? plan.outputs.get(item.id) : item.recordedOutput;
@@ -511,7 +537,7 @@ async function work(runId: string): Promise<void> {
         throw error;
       }
     };
-    const score = createScorer(run.evaluators, run.passThreshold, {
+    const score = withSharedBudget(WORKER_CHECK_BUDGET_MS, () => createScorer(run.evaluators, run.passThreshold, {
       complete: async ({ provider: id, model, messages }) => {
         const provider = providers.get(id);
         if (!provider) throw new Fatal(unavailable(id, isDemo));
@@ -521,7 +547,7 @@ async function work(runId: string): Promise<void> {
           throw error instanceof ProviderError ? new EvaluatorError(error.message) : error;
         }
       },
-    });
+    }));
 
     const process = async (item: DatasetItem): Promise<Outcome> => {
       let output: string;

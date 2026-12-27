@@ -1,9 +1,9 @@
 import { Ajv, type ErrorObject, type Options, type ValidateFunction } from "ajv";
 import { Ajv2020 } from "ajv/dist/2020";
-import { RE2JS } from "re2js";
 import type { Json, JsonObject } from "../../db/schema";
 import { LIMITS } from "./metadata";
-import { isTimeout, withTimeLimit } from "./time-limit";
+import { compilePattern } from "./pattern";
+import { isTimeout, once, withTimeLimit } from "./time-limit";
 import { EvaluatorError, verdict, type Prepared } from "./types";
 
 const TIME_LIMIT_MS = 500;
@@ -12,7 +12,7 @@ const TIME_LIMIT_MS = 500;
 const re2 = Object.assign(
   (pattern: string) => {
     if (pattern.length > LIMITS.pattern) throw new EvaluatorError(`A pattern in the schema is longer than ${LIMITS.pattern} characters.`);
-    const regex = RE2JS.compile(RE2JS.translateRegExp(pattern));
+    const regex = compilePattern(pattern);
     // Ajv keys compiled patterns by toString(); without it every pattern would share the first one.
     return { test: (value: string) => regex.test(value), toString: () => pattern };
   },
@@ -49,27 +49,18 @@ export function checkSchemaShape(schema: Json): string | null {
   return walk(schema, 0) ?? (JSON.stringify(schema).length > LIMITS.schema ? `The schema is longer than ${LIMITS.schema} characters.` : null);
 }
 
-/** The last few schemas: a request checks its schemas first and uses them afterwards. */
-const compiled = new Map<string, ValidateFunction>();
-const MAX_COMPILED = 50;
-
 /** A new Ajv per schema: it keeps every schema it compiles, so a shared one would grow for ever. */
-function compile(schema: JsonObject): ValidateFunction {
-  const key = JSON.stringify(schema);
-  const known = compiled.get(key);
-  if (known) return known;
-  const dialect = typeof schema.$schema === "string" ? schema.$schema : "";
-  const ajv = dialect.includes("2020-12") ? new Ajv2020(OPTIONS) : new Ajv(OPTIONS);
-  try {
-    const validate = withTimeLimit(TIME_LIMIT_MS, () => ajv.compile(schema));
-    if (compiled.size >= MAX_COMPILED) compiled.delete(compiled.keys().next().value!);
-    compiled.set(key, validate);
-    return validate;
-  } catch (error) {
-    if (isTimeout(error)) throw new EvaluatorError("The schema is too complex.");
-    throw new EvaluatorError(`The schema is not valid: ${error instanceof Error ? error.message.slice(0, 300) : "unknown problem"}`);
-  }
-}
+const compile = (schema: JsonObject): ValidateFunction =>
+  once(`schema:${JSON.stringify(schema)}`, () => {
+    const dialect = typeof schema.$schema === "string" ? schema.$schema : "";
+    const ajv = dialect.includes("2020-12") ? new Ajv2020(OPTIONS) : new Ajv(OPTIONS);
+    try {
+      return withTimeLimit(TIME_LIMIT_MS, () => ajv.compile(schema));
+    } catch (error) {
+      if (isTimeout(error)) throw new EvaluatorError("The schema is too complex.");
+      throw new EvaluatorError(`The schema is not valid: ${error instanceof Error ? error.message.slice(0, 300) : "unknown problem"}`);
+    }
+  });
 
 export function checkSchema(schema: JsonObject): string | null {
   const problem = checkSchemaShape(schema);

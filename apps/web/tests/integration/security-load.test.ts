@@ -1,6 +1,8 @@
 /** Each test here keeps a finding of the security review of 2026-12-27 from coming back. */
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { login } from "@/server/auth/accounts";
@@ -102,11 +104,64 @@ describe("one request cannot stop the server", () => {
     const blocked = await longestBlock(async () => {
       run = await createRun(tenant.ctx, { datasetId: set.id, target: { source: "recorded" }, evaluators: [evaluator, { type: "length", params: { min: 1 } }] });
     });
-    expect(blocked).toBeLessThan(1_000);
+    expect(blocked).toBeLessThan(700);
     // The other evaluator still gives its score.
     expect(run).toMatchObject({ status: "completed", erroredItems: 1, avgScore: null });
     const [{ count }] = (await db().execute<{ count: number }>(sql`select count from rate_limits where key = ${`eval-time:${tenant.ctx.orgId}`}`)).rows as [{ count: number }];
     expect(count).toBeGreaterThan(100);
+  });
+
+  it("second audit: compiled schemas do not stay in memory", async () => {
+    setFlagsFromString("--expose-gc");
+    const heap = () => {
+      (runInNewContext("gc") as () => void)();
+      return process.memoryUsage().heapUsed / 1e6;
+    };
+    const tenant = await createTenant();
+    const set = await createDataset(tenant.ctx, tenant.project.id, { name: "s" });
+    await importItems(tenant.ctx, set.id, JSON.stringify([{ input: "q", recordedOutput: "a" }]));
+    const before = heap();
+    const answers = new Set<string>();
+    for (let i = 0; i < 30; i++) {
+      // About 25,000 instructions: heavy, but allowed.
+      const [evaluator] = heavySchemas(1);
+      const properties = Object.fromEntries(Object.entries(evaluator!.params.schema.properties).slice(0, 15));
+      const evaluators = [{ type: "json_schema", params: { schema: { type: "object", properties } } }];
+      answers.add(await createRun(tenant.ctx, { datasetId: set.id, target: { source: "recorded" }, evaluators }).then(({ status }) => status, ({ code }) => code));
+    }
+    expect(answers).toContain("completed");
+    expect(heap() - before).toBeLessThan(100);
+  });
+
+  it("second audit: the size of all patterns together is limited", async () => {
+    const set = await createDataset(t.ctx, t.project.id, { name: randomUUID() });
+    const work = createRun(t.ctx, { datasetId: set.id, target: { source: "recorded" }, evaluators: heavySchemas(2) });
+    await expect(work).rejects.toMatchObject({ issues: [expect.anything(), expect.anything()] });
+  });
+
+  it("second audit: too many answers are refused before they are read", async () => {
+    const set = await createDataset(t.ctx, t.project.id, { name: randomUUID() });
+    const outputs = Object.fromEntries(Array.from({ length: 1_001 }, (_, i) => [String(i), "a"]));
+    await expect(createRun(t.ctx, { datasetId: set.id, target: { source: "submitted" }, evaluators: [{ type: "length", params: { min: 1 } }], outputs })).rejects.toMatchObject({ code: "invalid_request" });
+  });
+
+  it("second audit: workspaces take turns", async () => {
+    const [busy, other] = [await createTenant(), await createTenant()];
+    const prepare = async (tenant: Tenant, item: object) => {
+      const set = await createDataset(tenant.ctx, tenant.project.id, { name: randomUUID() });
+      await importItems(tenant.ctx, set.id, JSON.stringify([item]));
+      return set.id;
+    };
+    const slow = await prepare(busy, { input: "q", expected: Array.from({ length: 11_000 }, (_, i) => `xx${i}`), recordedOutput: "x".repeat(99_000) });
+    const quick = await prepare(other, { input: "q", recordedOutput: "a" });
+    const finished: string[] = [];
+    const start = (tenant: Tenant, datasetId: string, evaluator: { type: string; params: object }, name: string) =>
+      createRun(tenant.ctx, { datasetId, target: { source: "recorded" }, evaluators: [evaluator] } as Parameters<typeof createRun>[1]).then(() => finished.push(name));
+    const flood = Array.from({ length: 8 }, () => start(busy, slow, { type: "contains", params: {} }, "slow"));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await start(other, quick, { type: "length", params: { min: 1 } }, "quick");
+    expect(finished.filter((name) => name === "slow").length).toBeLessThan(5);
+    await Promise.all(flood);
   });
 
   it("second audit: a workspace that used up its scoring time has to wait, others do not", async () => {

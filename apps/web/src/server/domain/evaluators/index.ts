@@ -1,17 +1,17 @@
 import { isDeepStrictEqual } from "node:util";
-import { RE2JS } from "re2js";
 import { z } from "zod";
 import type { EvaluatorConfig, EvaluatorResult, JsonObject } from "../../db/schema";
 import { characters, evaluateExpression, ExpressionError, parseExpression, words } from "./expression";
 import { checkSchema, prepareJsonSchema } from "./json-schema";
 import { judge } from "./judge";
 import { EVALUATORS, LIMITS, type EvaluatorMeta, type EvaluatorType } from "./metadata";
-import { isTimeout, withTimeLimit } from "./time-limit";
+import { compilePattern } from "./pattern";
+import { isTimeout, nextTurn, withTimeLimit } from "./time-limit";
 import { asText, EvaluatorError, requireExpected, verdict, type EvaluationItem, type JudgeComplete, type Outcome, type Prepared } from "./types";
 
 export { EVALUATORS, LIMITS } from "./metadata";
 export type { EvaluatorField, EvaluatorMeta, EvaluatorType } from "./metadata";
-export { withSharedBudget } from "./time-limit";
+export { nextTurn, withSharedBudget } from "./time-limit";
 export { EvaluatorError } from "./types";
 export type { EvaluationItem, JudgeComplete, JudgeRequest, Outcome } from "./types";
 
@@ -21,26 +21,20 @@ type Definition<P> = { params: z.ZodType<P>; prepare: (params: P, deps: Deps) =>
 const define = <P>(definition: Definition<P>) => definition;
 
 /** The longest time the evaluators of one item may hold the process without a pause. */
-const STEP_LIMIT_MS = 400;
+const STEP_LIMIT_MS = 250;
 const TOO_SLOW: Outcome = { score: null, passed: null, reason: "This evaluator takes too long on these answers. Use a simpler one or shorter answers." };
 
 const flag = (fallback: boolean) => z.boolean().default(fallback);
 const passScore = (fallback: number) => z.number().min(0).max(1).default(fallback);
 const bound = z.number().int().min(0).max(1_000_000).optional();
 
-const REGEX_FLAGS: Record<string, number> = { i: RE2JS.CASE_INSENSITIVE, m: RE2JS.MULTILINE, s: RE2JS.DOTALL };
-
-function compileRegex(pattern: string, flags: string): RE2JS {
-  const bits = [...flags].reduce((sum, letter) => sum | REGEX_FLAGS[letter]!, 0);
-  return RE2JS.compile(RE2JS.translateRegExp(pattern), bits);
-}
-
 function regexProblem(pattern: string, flags: string): string | null {
   try {
-    withTimeLimit(STEP_LIMIT_MS, () => compileRegex(pattern, flags));
+    withTimeLimit(STEP_LIMIT_MS, () => compilePattern(pattern, flags));
     return null;
   } catch (error) {
     if (isTimeout(error)) return "This regular expression is too complex.";
+    if (error instanceof EvaluatorError) return error.message;
     // RE2 says "error parsing regexp: missing closing ): `(abc`".
     const reason = /^error parsing regexp: (.{1,200})$/s.exec(error instanceof Error ? error.message : "")?.[1];
     const hint = reason?.startsWith("invalid or unsupported Perl syntax") || /`\\\d/.test(reason ?? "") ? " Lookahead, lookbehind and backreferences are not supported." : "";
@@ -125,7 +119,7 @@ const definitions = {
         checked("pattern", () => regexProblem(pattern, flags), ctx),
       ),
     prepare: ({ pattern, flags }) => {
-      const regex = compileRegex(pattern, flags);
+      const regex = compilePattern(pattern, flags);
       return ({ output }) => {
         const matched = regex.test(output);
         return verdict(matched, matched ? "The pattern matches." : "The pattern does not match.");
@@ -279,7 +273,7 @@ export type ItemScore = {
  * not tried again in this run.
  */
 export function createScorer(configs: readonly EvaluatorConfig[], passThreshold: number, deps: Deps = {}) {
-  const { pause = () => new Promise<void>((resolve) => setImmediate(resolve)) } = deps;
+  const { pause = nextTurn } = deps;
   const prepared = configs.map((config) => {
     if (!isEvaluatorType(config.type)) throw new EvaluatorError(`Unknown evaluator "${config.type}".`);
     const { params, prepare } = definitionOf(config.type);
