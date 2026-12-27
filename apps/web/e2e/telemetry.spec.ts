@@ -16,7 +16,7 @@ test("a project and its API key are created in the interface", async ({ page }) 
   expect(key).toMatch(/^llmm_/);
   // Shown once: neither the page nor its data contains the secret again.
   await page.reload();
-  await expect(page.getByRole("table", { name: "API keys" })).toContainText("checkout service");
+  await expect(page.getByRole("region", { name: "API keys" })).toContainText("checkout service");
   expect(await page.content()).not.toContain(key);
 });
 
@@ -53,7 +53,7 @@ assert monitor.shutdown()
 `], { env: { ...process.env, PYTHONPATH: path.join(import.meta.dirname, "../../../packages/sdk-python/src"), LLM_MONITOR_API_KEY: key, LLM_MONITOR_BASE_URL: baseURL! } });
 
   await page.goto("/traces");
-  const table = page.getByRole("table", { name: "Traces" });
+  const table = page.getByRole("region", { name: "Traces" });
   await expect(table.getByRole("row")).toHaveCount(4);
   await expect(table.getByRole("row", { name: /python-summary/ })).toContainText("1 unpriced");
   await expect(table.getByRole("row", { name: /failing-order-question/ })).toContainText("Failed");
@@ -70,6 +70,7 @@ assert monitor.shutdown()
   await page.goto("/traces?q=answer-order");
   await page.getByRole("link", { name: "answer-order-question" }).click();
   const tree = page.getByRole("tree", { name: "Spans of this trace" });
+  await expect(tree.getByRole("treeitem")).toHaveCount(4);
   const levels = await tree.getByRole("treeitem").evaluateAll((items) => items.map((item) => `${item.getAttribute("aria-level")} ${item.querySelector("[title]")?.getAttribute("title")}`));
   expect(levels).toEqual(["1 agent", "2 search orders", "3 embed question", "2 write answer"]);
 

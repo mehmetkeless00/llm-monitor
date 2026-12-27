@@ -41,7 +41,7 @@ test("the command palette opens with the keyboard and finds traces", async ({ pa
   await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
   await page.keyboard.press("ControlOrMeta+k");
   await page.keyboard.type("prompts");
-  await page.getByRole("option", { name: "Prompts" }).click();
+  await page.getByRole("option", { name: "Prompts", exact: true }).click();
   await expect(page).toHaveURL(/\/prompts$/);
   await page.keyboard.press("ControlOrMeta+k");
   await page.keyboard.type("nothing-has-this-name");

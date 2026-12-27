@@ -59,11 +59,17 @@ export async function expectAccessible(page: Page) {
   expect(violations.map(({ id, nodes }) => `${id}: ${nodes.slice(0, 3).map((node) => `${node.target.join(" ")} (${node.failureSummary?.split("\n")[1]?.trim()})`).join(" | ")}`)).toEqual([]);
 }
 
+/** Where the links of a page lead, read after its content has replaced the skeleton. */
+export async function linksOn(page: Page, path: string): Promise<string[]> {
+  await page.goto(path);
+  await expect(page.locator("main h1")).toBeVisible();
+  return page.locator("main a").evaluateAll((anchors) => anchors.map((anchor) => anchor.getAttribute("href") ?? ""));
+}
+
 /** Every page, with one real id for each kind of detail page. Works for any signed-in user that has data. */
 export async function allPages(page: Page): Promise<string[]> {
   const first = async (list: string, pattern: RegExp) => {
-    await page.goto(list);
-    const links = await page.locator("main a").evaluateAll((anchors) => anchors.map((anchor) => anchor.getAttribute("href") ?? ""));
+    const links = await linksOn(page, list);
     const found = links.find((href) => pattern.test(href));
     if (!found) throw new Error(`No link like ${pattern} on ${list}`);
     return found;

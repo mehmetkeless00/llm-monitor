@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { DEMO, OWNER } from "./helpers";
+import { DEMO, linksOn, OWNER } from "./helpers";
 
 const signIn = async (page: import("@playwright/test").Page, email: string, password: string) => {
   await page.goto("/login");
@@ -35,15 +35,10 @@ test("signing out ends the session on the server too", async ({ page, context })
 test("one workspace cannot open anything of another", async ({ browser }) => {
   const [demo, owner] = await Promise.all([browser.newContext({ storageState: DEMO.file }), browser.newContext({ storageState: OWNER.file })]);
   const [theirs, mine] = [await demo.newPage(), await owner.newPage()];
-  const links = async (list: string) => {
-    await theirs.goto(list);
-    const all = await theirs.locator("main a").evaluateAll((anchors) => anchors.map((anchor) => anchor.getAttribute("href") ?? ""));
-    return all.find((href) => /^\/[a-z]+\/[0-9a-f-]{36}/.test(href))!;
-  };
   const found = [];
-  for (const list of ["/projects", "/traces", "/prompts", "/datasets", "/evaluations"]) found.push(await links(list));
+  for (const list of ["/projects", "/traces", "/prompts", "/datasets", "/evaluations"]) found.push((await linksOn(theirs, list)).find((href) => /^\/[a-z]+\/[0-9a-f-]{36}/.test(href)));
   expect(found.every(Boolean)).toBe(true);
-  for (const path of found) {
+  for (const path of [...(found as string[]), "/projects/not-an-id", "/prompts/not-an-id", "/evaluations/not-an-id", "/datasets/not-an-id"]) {
     await mine.goto(path);
     await expect(mine.getByRole("heading", { name: /not found/i }), path).toBeVisible();
   }
