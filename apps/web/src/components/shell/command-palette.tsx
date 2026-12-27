@@ -4,6 +4,7 @@ import { Command } from "cmdk";
 import { Search } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { mayLeave } from "../ui/unsaved";
 import { NAV } from "./nav";
 
 const item = "flex h-9 items-center gap-2.5 rounded-md px-2.5 data-[selected=true]:bg-accent-soft [&_svg]:size-4 [&_svg]:text-ink-2";
@@ -27,7 +28,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   const go = (href: string) => {
     onOpenChange(false);
     setQuery("");
-    router.push(href);
+    if (mayLeave()) router.push(href);
   };
   return (
     <Command.Dialog

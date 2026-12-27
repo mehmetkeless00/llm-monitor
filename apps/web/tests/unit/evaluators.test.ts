@@ -65,6 +65,11 @@ describe("regex", () => {
       expect(paramsSchema("regex").safeParse(params).success).toBe(false);
     }
   });
+  it("says in plain words what is wrong with a pattern", () => {
+    const message = (pattern: string) => paramsSchema("regex").safeParse({ pattern }).error!.issues[0]!.message;
+    expect(message("(abc")).toBe("This is not a valid regular expression: missing closing ): `(abc`.");
+    for (const pattern of ["(?=x)", "(a)\\1"]) expect(message(pattern)).toMatch(/Lookahead, lookbehind and backreferences are not supported\.$/);
+  });
 });
 
 describe("json_schema", () => {

@@ -28,6 +28,18 @@ function compileRegex(pattern: string, flags: string): RE2JS {
   return RE2JS.compile(RE2JS.translateRegExp(pattern), bits);
 }
 
+function regexProblem(pattern: string, flags: string): string | null {
+  try {
+    compileRegex(pattern, flags);
+    return null;
+  } catch (error) {
+    // RE2 says "error parsing regexp: missing closing ): `(abc`".
+    const reason = /^error parsing regexp: (.{1,200})$/s.exec(error instanceof Error ? error.message : "")?.[1];
+    const hint = reason?.startsWith("invalid or unsupported Perl syntax") || /`\\\d/.test(reason ?? "") ? " Lookahead, lookbehind and backreferences are not supported." : "";
+    return `This is not a valid regular expression${reason ? `: ${reason}` : ""}.${hint}`;
+  }
+}
+
 /** Turns a problem found by `check` into a zod issue, so forms and the API report it like any other. */
 const checked = (path: string, check: () => string | null, ctx: z.RefinementCtx) => {
   const message = check();
@@ -102,7 +114,7 @@ const definitions = {
           .default(""),
       })
       .superRefine(({ pattern, flags }, ctx) =>
-        checked("pattern", problem(() => compileRegex(pattern, flags), "The pattern is not valid."), ctx),
+        checked("pattern", () => regexProblem(pattern, flags), ctx),
       ),
     prepare: ({ pattern, flags }) => {
       const regex = compileRegex(pattern, flags);

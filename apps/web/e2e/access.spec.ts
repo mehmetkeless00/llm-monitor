@@ -39,7 +39,8 @@ test("one workspace cannot open anything of another", async ({ browser }) => {
   for (const list of ["/projects", "/traces", "/prompts", "/datasets", "/evaluations"]) found.push((await linksOn(theirs, list)).find((href) => /^\/[a-z]+\/[0-9a-f-]{36}/.test(href)));
   expect(found.every(Boolean)).toBe(true);
   for (const path of [...(found as string[]), "/projects/not-an-id", "/prompts/not-an-id", "/evaluations/not-an-id", "/datasets/not-an-id"]) {
-    await mine.goto(path);
+    const response = await mine.goto(path);
+    expect(response!.status(), path).toBe(404);
     await expect(mine.getByRole("heading", { name: /not found/i }), path).toBeVisible();
   }
   const project = found[0]!.split("/")[2];

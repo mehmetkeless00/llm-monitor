@@ -50,6 +50,27 @@ test("the command palette opens with the keyboard and finds traces", async ({ pa
   await expect(page.getByText("No traces match")).toBeVisible();
 });
 
+test("the trace list pages forward and back", async ({ page }) => {
+  const names = async (n: number) => {
+    await expect(page.getByRole("navigation", { name: "Pages of traces" })).toContainText(`Page ${n}`);
+    return page.locator("tbody tr a").evaluateAll((links) => links.map((link) => link.getAttribute("href")));
+  };
+  for (const sort of ["time", "cost"]) {
+    await page.goto(`/traces?range=30d&sort=${sort}`);
+    const pages = [await names(1)];
+    for (const n of [2, 3]) {
+      await page.getByRole("link", { name: "Next page" }).click();
+      pages.push(await names(n));
+    }
+    expect(new Set(pages.flat()).size).toBe(pages.flat().length);
+    for (const n of [2, 1]) {
+      await page.getByRole("link", { name: "Previous page" }).click();
+      expect(await names(n)).toEqual(pages[n - 1]);
+    }
+    await expect(page.getByRole("link", { name: "Previous page" })).toHaveCount(0);
+  }
+});
+
 test("filters stay in the address and change the figures", async ({ page }) => {
   await page.goto("/overview?range=30d");
   const total = page.locator("dl > div").filter({ hasText: /^Total/ }).locator("dd").first();

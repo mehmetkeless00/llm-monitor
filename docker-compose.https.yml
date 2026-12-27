@@ -1,0 +1,33 @@
+# HTTPS on ports 80 and 443. Needs DOMAIN, whose DNS points to this machine:
+# docker compose -f docker-compose.yml -f docker-compose.https.yml up --build -d
+x-https: &https
+  # Not APP_URL from .env: an http:// address there would switch off Secure cookies.
+  APP_URL: https://${DOMAIN:?Set DOMAIN, for example monitor.example.com}${HTTPS_PORT:+:${HTTPS_PORT}}
+  TRUST_PROXY: "true"
+
+services:
+  app:
+    environment: *https
+    # Only the proxy reaches the app.
+    ports: !reset []
+
+  worker:
+    environment: *https
+
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment: { DOMAIN: "${DOMAIN}" }
+    ports: ["${HTTP_PORT:-80}:80", "${HTTPS_PORT:-443}:443", "${HTTPS_PORT:-443}:443/udp"]
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    depends_on: { app: { condition: service_healthy } }
+
+volumes:
+  caddy-data:
+  caddy-config:

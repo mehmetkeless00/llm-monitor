@@ -11,7 +11,7 @@ import { one, withParams, type SearchParams } from "@/lib/range";
 import { requireUser } from "@/server/auth/current";
 import { listDatasets } from "@/server/services/datasets";
 import { listRuns, MAX_COMPARED_RUNS } from "@/server/services/evaluations";
-import { allowed, chosenProjects, projectSelect } from "../_lib/page";
+import { allowed, chosenProjects, projectSelect } from "../../_lib/page";
 
 export const metadata: Metadata = { title: "Evaluations" };
 

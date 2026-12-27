@@ -11,7 +11,7 @@ import { count, dateTime } from "@/lib/format";
 import { one, type SearchParams } from "@/lib/range";
 import { requireUser } from "@/server/auth/current";
 import { listPrompts } from "@/server/services/prompts";
-import { allowed, chosenProjects, projectSelect } from "../_lib/page";
+import { allowed, chosenProjects, projectSelect } from "../../_lib/page";
 
 export const metadata: Metadata = { title: "Prompts" };
 

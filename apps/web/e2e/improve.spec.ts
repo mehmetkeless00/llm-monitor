@@ -39,6 +39,15 @@ test("a prompt is written, published, changed, compared and loaded by an applica
   await page.getByRole("button", { name: "New version from this" }).click();
   await page.getByLabel("Text of message 1").fill("You answer questions about {{ product }} in one sentence.");
   await page.getByLabel("What changed").fill("Shorter answers");
+  // Leaving with unsaved text asks first, and staying keeps the text.
+  const questions: string[] = [];
+  page.once("dialog", (dialog) => {
+    questions.push(dialog.message());
+    void dialog.dismiss();
+  });
+  await page.getByRole("link", { name: /Version 1/ }).click();
+  await expect(page.getByLabel("What changed")).toHaveValue("Shorter answers");
+  expect(questions).toEqual(["Leave without saving? What you typed will be lost."]);
   await page.getByRole("button", { name: "Create draft" }).click();
   await expect(page.getByRole("link", { name: /Version 2/ })).toContainText("Draft");
   // A draft changes nothing for applications.

@@ -44,12 +44,25 @@ describe("listTraces", () => {
     ["time", "desc"], ["time", "asc"], ["latency", "desc"], ["cost", "desc"], ["cost", "asc"], ["tokens", "asc"],
   ] as const)("pages through everything once, sorted by %s %s", async (sort, order) => {
     const seen: string[] = [];
+    const pages: string[][] = [];
     let cursor: string | undefined;
+    let previous: string | null = null;
     do {
       const page = await listTraces(t.ctx, { sort, order, limit: 4, cursor });
-      seen.push(...page.traces.map((trace) => `${trace.projectId}/${trace.id}`));
+      pages.push(page.traces.map((trace) => `${trace.projectId}/${trace.id}`));
+      seen.push(...pages.at(-1)!);
       cursor = page.nextCursor ?? undefined;
+      previous = page.previousCursor;
+      expect(previous === null).toBe(pages.length === 1);
     } while (cursor);
+    // The same pages again on the way back, each with a way forward.
+    for (const expected of pages.slice(0, -1).reverse()) {
+      const page = await listTraces(t.ctx, { sort, order, limit: 4, cursor: previous! });
+      expect(page.traces.map((trace) => `${trace.projectId}/${trace.id}`)).toEqual(expected);
+      expect(page.nextCursor).not.toBeNull();
+      previous = page.previousCursor;
+    }
+    expect(previous).toBeNull();
     expect(seen).toHaveLength(13);
     expect(new Set(seen).size).toBe(13);
     const all = (await listTraces(t.ctx, { sort, order, limit: 100 })).traces;

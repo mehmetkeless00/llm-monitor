@@ -1,0 +1,11 @@
+# HTTPS in front of the app. Caddy gets and renews the certificate for DOMAIN itself;
+# for `localhost` it signs one with a CA of its own.
+{$DOMAIN} {
+	encode zstd gzip
+	# Dataset imports are the largest requests, see serverActions.bodySizeLimit.
+	request_body {
+		max_size 10MB
+	}
+	# Caddy replaces X-Forwarded-For sent by a client, which TRUST_PROXY=true relies on.
+	reverse_proxy app:3100
+}

@@ -15,7 +15,7 @@ import { requireUser } from "@/server/auth/current";
 import { AppError } from "@/server/lib/errors";
 import { promptVersionLabel } from "@/server/services/prompts";
 import { listTraces, traceFilterSchema, type TraceFilter } from "@/server/services/traces";
-import { telemetryFilters } from "../_lib/page";
+import { telemetryFilters } from "../../_lib/page";
 
 export const metadata: Metadata = { title: "Traces" };
 
@@ -145,7 +145,14 @@ export default async function TracesPage({ searchParams }: { searchParams: Promi
             <Pager
               label="Pages of traces"
               status={`Page ${page}`}
-              previous={query.cursor ? { href: firstPage, label: "First page" } : undefined}
+              previous={
+                // The first page is always the current one, with traces that arrived meanwhile.
+                page > 2 && result.previousCursor
+                  ? { href: withParams("/traces", params, { cursor: result.previousCursor, page: String(page - 1) }), label: "Previous page" }
+                  : query.cursor
+                    ? { href: firstPage, label: page > 2 ? "First page" : "Previous page" }
+                    : undefined
+              }
               next={result.nextCursor ? { href: withParams("/traces", params, { cursor: result.nextCursor, page: String(page + 1) }), label: "Next page" } : undefined}
             />
           </>

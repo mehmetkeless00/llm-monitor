@@ -111,8 +111,8 @@ const traceColumns = sql`t.project_id, t.id, t.name, t.status, t.user_id, t.sess
   t.latency_ms, t.span_count, t.model_call_count, t.error_count, t.unpriced_count, t.input_tokens, t.output_tokens, t.cost_usd`;
 
 const cursorSchema = z.union([
-  z.strictObject({ at: z.string().regex(/^[\d :.+-]{10,40}$/).refine((value) => !Number.isNaN(Date.parse(value))), id: z.string().regex(/^[\w.:-]{1,128}$/), project: z.guid() }),
-  z.strictObject({ offset: z.number().int().min(1).max(100_000) }),
+  z.strictObject({ at: z.string().regex(/^[\d :.+-]{10,40}$/).refine((value) => !Number.isNaN(Date.parse(value))), id: z.string().regex(/^[\w.:-]{1,128}$/), project: z.guid(), back: z.literal(true).optional() }),
+  z.strictObject({ offset: z.number().int().min(0).max(100_000) }),
 ]);
 type Cursor = z.infer<typeof cursorSchema>;
 
@@ -129,15 +129,18 @@ const SORT_COLUMNS = { latency: sql`t.latency_ms`, cost: sql`t.cost_usd`, tokens
 
 /**
  * One page of traces. By time, pages continue from the last row (keyset), so new
- * traces do not shift them. Other sorts use an offset; the cursor hides the difference.
+ * traces do not shift them. A cursor with `back` reads towards the start, in reverse.
+ * Other sorts use an offset; the cursor hides the difference.
  */
-export async function listTraces(ctx: AuthContext, filter: TraceFilter = {}): Promise<{ traces: TraceListItem[]; nextCursor: string | null }> {
+export async function listTraces(ctx: AuthContext, filter: TraceFilter = {}): Promise<{ traces: TraceListItem[]; nextCursor: string | null; previousCursor: string | null }> {
   const f = traceFilterSchema.parse(filter);
   const projectIds = await readableProjectIds(ctx, f.projectId);
   const cursor = f.cursor ? decodeCursor(f.cursor) : null;
   if (cursor && "offset" in cursor === (f.sort === "time")) {
     throw new AppError("invalid_request", "This page link belongs to another sort order. Start again from the first page.");
   }
+
+  const back = cursor !== null && "at" in cursor && cursor.back === true;
 
   const where: SQL[] = [];
   if (f.environment) where.push(sql`t.environment_id in (select id from environments where project_id = any(${uuids(projectIds)}) and name = ${f.environment})`);
@@ -162,7 +165,7 @@ export async function listTraces(ctx: AuthContext, filter: TraceFilter = {}): Pr
 
   let page: SQL;
   if (f.sort === "time") {
-    const [direction, compare] = f.order === "desc" ? [sql`desc nulls last`, sql`<`] : [sql`asc nulls first`, sql`>`];
+    const [direction, compare] = (f.order === "desc") !== back ? [sql`desc nulls last`, sql`<`] : [sql`asc nulls first`, sql`>`];
     const after =
       cursor && "at" in cursor
         ? sql`and (t.started_at, t.id, t.project_id) ${compare} (${cursor.at}::timestamptz, ${cursor.id}, ${cursor.project}::uuid)`
@@ -188,14 +191,22 @@ export async function listTraces(ctx: AuthContext, filter: TraceFilter = {}): Pr
     order by t.position`);
 
   const shown = rows.slice(0, f.limit);
-  const last = shown.at(-1);
+  if (back) shown.reverse();
+  const more = rows.length > f.limit;
+  const [first, last] = [shown[0], shown.at(-1)];
   let nextCursor: string | null = null;
-  if (last && rows.length > f.limit) {
-    const offset = (cursor && "offset" in cursor ? cursor.offset : 0) + f.limit;
-    if (f.sort === "time") nextCursor = encodeCursor({ at: last.started_at, id: last.id, project: last.project_id });
-    else if (offset <= 10_000) nextCursor = encodeCursor({ offset });
+  let previousCursor: string | null = null;
+  if (f.sort === "time") {
+    const at = (row: TraceRow) => ({ at: row.started_at, id: row.id, project: row.project_id });
+    // Going back, the page we came from is always there.
+    if (last && (back || more)) nextCursor = encodeCursor(at(last));
+    if (first && (back ? more : cursor)) previousCursor = encodeCursor({ ...at(first), back: true });
+  } else {
+    const offset = cursor && "offset" in cursor ? cursor.offset : 0;
+    if (more && offset + f.limit <= 10_000) nextCursor = encodeCursor({ offset: offset + f.limit });
+    if (offset > 0) previousCursor = encodeCursor({ offset: Math.max(0, offset - f.limit) });
   }
-  return { traces: shown.map((row) => ({ ...toSummary(row), models: row.models })), nextCursor };
+  return { traces: shown.map((row) => ({ ...toSummary(row), models: row.models })), nextCursor, previousCursor };
 }
 
 export type PromptVersionLabel = { id: string; promptId: string; promptName: string; version: number };
@@ -298,7 +309,7 @@ export async function getTrace(ctx: AuthContext, projectId: string, traceId: str
       left join span_payloads y on s.fits and y.project_id = s.project_id and y.span_id = s.id
       left join prompt_versions v on v.id = s.prompt_version_id
       left join prompts p on p.id = v.prompt_id
-      order by s.started_at, s.id`),
+      order by s.started_at, s.ended_at nulls last, s.id`),
   ]);
   const row = found.rows[0];
   if (!row) throw notFound("Trace");
