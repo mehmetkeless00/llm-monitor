@@ -3,8 +3,10 @@ import { AppError, notFound } from "@/server/lib/errors";
 import { readJson, route } from "@/server/lib/http";
 import { MAX_FORM_BYTES } from "@/lib/upload";
 import { LARGE_FORMS } from "@/server/large-forms";
-import { MAX_IMPORT_VALUES } from "@/server/services/datasets";
 import { MAX_INPUT_VALUES } from "@/server/services/evaluations";
+
+/** Below the usual limit. An import is an id and a text. */
+const MAX_VALUES: Record<string, number> = { "dataset-import": 10, "evaluation-create": MAX_INPUT_VALUES };
 
 /**
  * Forms whose content can be large. Next.js reads the whole body of a Server Action
@@ -20,9 +22,9 @@ export const POST = route<{ params: Promise<{ name: string }> }>("app.form", asy
   const { name } = await params;
   if (!Object.hasOwn(LARGE_FORMS, name)) throw notFound("Form");
   lease.owner = user.orgId;
-  const args = await readJson(request, lease, MAX_FORM_BYTES, name === "evaluation-create" ? MAX_INPUT_VALUES : undefined);
+  const args = await readJson(request, lease, MAX_FORM_BYTES, MAX_VALUES[name]);
   if (!Array.isArray(args)) throw new AppError("invalid_request", "Expected a list of arguments.");
-  if (name === "dataset-import") await lease.startNested(String(args[1]), MAX_IMPORT_VALUES);
-  if (name === "evaluation-create") lease.startRun(String(args[0]?.answers ?? ""), MAX_INPUT_VALUES);
+  // It may wait in line for its turn. Other work must not wait with it.
+  if (name === "evaluation-create") lease.startRun();
   return Response.json(await (LARGE_FORMS[name as keyof typeof LARGE_FORMS] as (...args: unknown[]) => Promise<unknown>)(...args));
 });

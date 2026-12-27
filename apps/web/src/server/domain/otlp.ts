@@ -113,9 +113,16 @@ const INDEXED = /^(?:gen_ai\.(prompt|completion)|llm\.(input|output)_messages)\.
 const SAFE_WITHOUT_CONTENT =
   /^(?:resource\.(?:service|deployment)\.[\w.]+|otel\.scope\.name|gen_ai\.(?:system|provider\.name|operation\.name|conversation\.id|output\.type|agent\.(?:id|name|version)|tool\.(?:name|type|call\.id)|request\.[\w.]+|response\.(?:id|model|finish_reasons|time_to_first_chunk)|usage\.[\w.]+)|error\.type|exception\.type|server\.(?:address|port)|http\.(?:request\.method|response\.status_code|method|status_code)|db\.system(?:\.name)?|rpc\.(?:system|service|method)|llm\.(?:model_name|provider|system|token_count\.[\w.]+)|openinference\.span\.kind|traceloop\.span\.kind)$/;
 
+/** Values that may still be parsed from text in this request. What does not fit is stored as text. */
+type Room = { values: number };
+const MAX_PARSED_VALUES = 400_000;
+
 /** Span attributes can only hold text in some SDKs, so structured content often arrives as a JSON string. */
-function parsed(value: Json | undefined): Json | undefined {
+function parsed(value: Json | undefined, room: Room): Json | undefined {
   if (typeof value !== "string" || !/^\s*[[{]/.test(value)) return value;
+  let separators = 0;
+  for (let i = 0; i < value.length; i++) if (",[{".includes(value[i]!) && ++separators > room.values) return value;
+  room.values -= separators;
   try {
     // The text can hide any nesting, and every later step recurses.
     return cleanJson(JSON.parse(value), Infinity);
@@ -141,8 +148,8 @@ function indexed(attrs: Map<string, Json>, kind: "prompt" | "completion"): Json 
   return [...messages].sort(([a], [b]) => a - b).map(([, message]) => message);
 }
 
-function content(attrs: Map<string, Json>): { input?: Json; output?: Json } {
-  const get = (key: string) => parsed(attrs.get(key));
+function content(attrs: Map<string, Json>, room: Room): { input?: Json; output?: Json } {
+  const get = (key: string) => parsed(attrs.get(key), room);
   const first = (keys: string[]) => get(keys.find((key) => attrs.has(key)) ?? "");
   let input =
     get("gen_ai.input.messages") ??
@@ -191,6 +198,7 @@ function resourceMetadata(value: unknown): [string, Json][] {
 export function otlpToEvents(request: unknown, { captureContent = true }: { captureContent?: boolean } = {}): OtlpResult {
   const result: OtlpResult = { events: [], spanCount: 0, rejected: 0, problem: null };
   const traces = new Map<string, JsonObject>();
+  const room = { values: MAX_PARSED_VALUES };
 
   for (const resourceSpans of list(bag(request).resourceSpans)) {
     const resource = resourceMetadata(bag(bag(resourceSpans).resource).attributes);
@@ -198,7 +206,7 @@ export function otlpToEvents(request: unknown, { captureContent = true }: { capt
       const scope = str(bag(bag(scopeSpans).scope).name, 200);
       for (const item of list(bag(scopeSpans).spans)) {
         if (++result.spanCount > MAX_OTLP_SPANS) throw new TooManySpans();
-        const span = readSpan(bag(item), resource, scope, captureContent);
+        const span = readSpan(bag(item), resource, scope, captureContent, room);
         if (typeof span === "string") {
           result.rejected++;
           result.problem ??= span;
@@ -215,7 +223,7 @@ export function otlpToEvents(request: unknown, { captureContent = true }: { capt
   return result;
 }
 
-function readSpan(span: Bag, resource: [string, Json][], scope: string | undefined, captureContent: boolean) {
+function readSpan(span: Bag, resource: [string, Json][], scope: string | undefined, captureContent: boolean, room: Room) {
   const traceId = String(span.traceId ?? "").toLowerCase();
   const id = String(span.spanId ?? "").toLowerCase();
   if (!/^[0-9a-f]{32}$/.test(traceId) || /^0+$/.test(traceId)) return "traceId must be 32 hex digits.";
@@ -279,7 +287,7 @@ function readSpan(span: Bag, resource: [string, Json][], scope: string | undefin
     outputTokens,
     error: failed ? compact({ type: errorType, message: errorMessage }) : undefined,
     metadata: metadata.length ? Object.fromEntries(metadata) : undefined,
-    ...(captureContent ? content(attrs) : {}),
+    ...(captureContent ? content(attrs, room) : {}),
   });
   // The root span speaks for the trace; conversation and user ids may sit on any span.
   const trace = compact({

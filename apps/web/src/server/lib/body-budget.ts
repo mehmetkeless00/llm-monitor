@@ -54,15 +54,9 @@ export class BodyLease {
     this.#cost = cost;
   }
 
-  /** When a field of the body holds JSON text of its own, which is about to be parsed. */
-  async startNested(text: string, maxValues: number): Promise<void> {
-    this.endWork();
-    await this.startWork(this.#bytes, countValues(Buffer.from(text), maxValues));
-  }
-
-  /** `nested` is JSON text in a field of the body, see `startNested`. */
-  startRun(nested = "", maxValues = 0): void {
-    const cost = this.#cost + costOf(0, nested ? countValues(Buffer.from(nested), maxValues) : 0);
+  /** Moves the cost to the budget for runs. */
+  startRun(): void {
+    const cost = this.#cost;
     this.endWork();
     const mine = runsBy.get(this.owner) ?? 0;
     // One run is always possible, also when it is larger than a share.
@@ -113,6 +107,24 @@ export function countValues(json: Uint8Array, max: number): number {
       else if (byte === 0x22) inString = false;
     } else if (byte === 0x22) inString = true;
     else if (byte === 0x2c || byte === 0x7b || byte === 0x5b) count++;
+  }
+  return count;
+}
+
+/**
+ * How many values the text could become at most, for the budget. A field can hold JSON
+ * of its own, which is parsed later (imports, answers, OTLP attributes). So this also
+ * counts inside strings, where separators can be written as \u002c, \u007b and \u005b.
+ */
+export function countSeparators(json: Uint8Array): number {
+  let count = 1;
+  for (let i = 0; i < json.length; i++) {
+    const byte = json[i];
+    if (byte === 0x2c || byte === 0x7b || byte === 0x5b) count++;
+    else if (byte === 0x75 && json[i - 1] === 0x5c && json[i + 1] === 0x30 && json[i + 2] === 0x30) {
+      const [high, low] = [json[i + 3], json[i + 4]! | 0x20];
+      if ((high === 0x32 && low === 0x63) || ((high === 0x35 || high === 0x37) && low === 0x62)) count++;
+    }
   }
   return count;
 }

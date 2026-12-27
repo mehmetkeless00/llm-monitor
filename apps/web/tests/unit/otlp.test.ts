@@ -121,3 +121,14 @@ describe("otlpToEvents", () => {
     }
   });
 });
+
+it("parses JSON text only up to a total per request, and keeps the rest as text", () => {
+  const text = `[${"{},".repeat(150_000)}{}]`;
+  const spans = [1, 2, 3].map((n) => ({
+    traceId: "0af7651916cd43dd8448eb211c80319c", spanId: `00000000000000a${n}`, name: "s", startTimeUnixNano: "1767225600000000000", endTimeUnixNano: "1767225601000000000",
+    attributes: [{ key: "gen_ai.input.messages", value: { stringValue: n === 3 ? '[{"role":"user"}]' : text } }],
+  }));
+  const { events } = otlpToEvents({ resourceSpans: [{ scopeSpans: [{ spans }] }] });
+  const inputs = events.filter(({ type }) => type === "span").map(({ body }) => (body as { input: unknown }).input);
+  expect(inputs.map((input) => typeof input)).toEqual(["object", "string", "object"]);
+});

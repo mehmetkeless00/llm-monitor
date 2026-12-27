@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { BodyLease, countValues } from "./body-budget";
+import { BodyLease, countSeparators, countValues } from "./body-budget";
 import { AppError } from "./errors";
 import { logger } from "./logger";
 
@@ -100,7 +100,7 @@ export async function readJson(request: Request, lease: BodyLease, maxBytes: num
   const body = Buffer.concat(chunks);
   const values = countValues(body, maxValues);
   if (values > maxValues) throw new AppError("payload_too_large", `The body holds more than ${maxValues} values. Send smaller batches.`);
-  await lease.startWork(size, values);
+  await lease.startWork(size, countSeparators(body));
   try {
     return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
   } catch {

@@ -68,6 +68,7 @@ it("refuses other sites and unknown forms", async () => {
 it("limits size and number of values", async () => {
   expect((await send("dataset-import", ["x".repeat(9_000_001)])).status).toBe(413);
   expect((await send("evaluation-create", `[${"{},".repeat(60_000)}{}]`)).status).toBe(413);
+  expect((await send("dataset-import", [datasetId, items(1), Array.from({ length: 50 }, () => ({}))])).status).toBe(413);
   // The same inside the text of a field.
   expect((await send("dataset-import", [datasetId, `[${"{},".repeat(210_000)}{}]`])).body).toMatchObject({ ok: false, message: expect.stringContaining("values") });
   const run = { datasetId, target: { source: "submitted" }, evaluators: [], answers: `[${"{},".repeat(60_000)}{}]` };

@@ -58,10 +58,5 @@ async function readBody(request: Request, lease: BodyLease): Promise<unknown> {
     body: request.body.pipeThrough(new DecompressionStream("gzip") as ReadableWritablePair<Uint8Array, Uint8Array>),
     duplex: "half",
   } as RequestInit);
-  try {
-    return await readJson(unpacked, lease, limit);
-  } catch (error) {
-    if (error instanceof AppError) throw error;
-    throw new AppError("invalid_request", "The body is not valid gzip.");
-  }
+  return readJson(unpacked, lease, limit);
 }

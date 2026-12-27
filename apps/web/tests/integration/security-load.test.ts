@@ -7,7 +7,8 @@ import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { login } from "@/server/auth/accounts";
 import { closeDb, db } from "@/server/db/client";
-import { BodyLease, countValues } from "@/server/lib/body-budget";
+import { BodyLease, countSeparators, countValues } from "@/server/lib/body-budget";
+import { readJson } from "@/server/lib/http";
 import { createDataset, getDataset, importItems, updateItem } from "@/server/services/datasets";
 import { createRun, submitEvaluation } from "@/server/services/evaluations";
 import { ingest } from "@/server/services/ingest";
@@ -232,27 +233,26 @@ describe("one request cannot stop the server", () => {
     const ingest = lease("a");
     await ingest.startWork(0, 700_000);
     ingest.release();
-    // Text inside the body counts like the body.
-    held.pop()!.release();
-    const nested = lease("e");
-    await nested.startWork(0, 1);
-    expect(() => nested.startRun(`[${"1,".repeat(200_000)}1]`, 400_000)).toThrow(expect.objectContaining({ code: "unavailable" }));
-    nested.release();
     for (const entry of held) entry.release();
     (await start("e", 600_000)).release();
   });
 
-  it("last audit: JSON text inside a form is charged before it is parsed", async () => {
-    const [form, second] = [new BodyLease(), new BodyLease()];
-    await form.startWork(100, 2);
-    await form.startNested(`[${"{},".repeat(500_000)}{}]`, 600_000);
-    let started = false;
-    const waiting = second.startWork(0, 400_000).then(() => (started = true));
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(started).toBe(false);
-    form.release();
-    await waiting;
-    second.release();
+  it("last audit: JSON inside a field is charged with the body", async () => {
+    const json = { "content-type": "application/json" };
+    const read = (lease: BodyLease, text: string) => readJson(new Request("http://app.test", { method: "POST", headers: json, body: text }), lease, 9_000_000);
+    const tiny = `[${"{},".repeat(500_000)}{}]`;
+    // As it is, and with every separator written as an escape.
+    for (const body of [JSON.stringify([tiny]), JSON.stringify([tiny.slice(0, 1_200_000)]).replaceAll("{", "\\u007b").replaceAll(",", "\\u002C")]) {
+      const [first, second] = [new BodyLease(), new BodyLease()];
+      await read(first, body);
+      let started = false;
+      const waiting = read(second, body).then(() => (started = true));
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(started).toBe(false);
+      first.release();
+      await waiting;
+      second.release();
+    }
   });
 
   it("second audit: values are counted without being misled by strings", () => {
@@ -260,6 +260,10 @@ describe("one request cannot stop the server", () => {
     expect(count('{"a":"x,{[,\\\\\\",,","b":[1,2]}')).toBe(5);
     expect(count('"\\\\"')).toBe(1);
     expect(count(`[${"{},".repeat(1_000)}{}]`, 50)).toBe(51);
+    const all = (text: string) => countSeparators(Buffer.from(text));
+    expect(all('{"a":"x,{[","b":1}')).toBe(6);
+    expect(all('"\\u007b\\u005B\\u002c \\u00fc \\u0031 u007b"')).toBe(4);
+    expect(all('"\\u00')).toBe(1);
   });
 
   it("second audit: workspaces take turns", async () => {
