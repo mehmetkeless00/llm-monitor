@@ -24,6 +24,5 @@ Version 0.1.0, 2026-12-27. The milestones are defined in [MASTER_PLAN.md](MASTER
 
 ## Next
 
-1. Let the CI workflow run once on GitHub. It has not run yet.
-2. Publish the SDKs, or keep telling people to install them from the repository.
-3. Decide on notifications for alerts (email or webhook). Nothing leaves the server today.
+1. Publish the SDKs, or keep telling people to install them from the repository.
+2. Decide on notifications for alerts (email or webhook). Nothing leaves the server today.

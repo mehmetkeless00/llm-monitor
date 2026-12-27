@@ -1,6 +1,6 @@
 # Test report
 
-Version 0.1.0, 2026-12-27. Everything under "Results" was run on one machine (Apple silicon, 8 GB RAM, macOS, Node.js 22, PostgreSQL 16). What was not run is listed at the end.
+Version 0.1.0, 2026-12-27. Everything under "Results" was run on one machine, and the tests also on [Linux](#linux) (Apple silicon, 8 GB RAM, macOS, Node.js 22, PostgreSQL 16). What was not run is listed at the end.
 
 ## Results
 
@@ -74,7 +74,7 @@ A fresh clone in an empty folder was also installed, built, linted and unit test
 
 The steps of the CI workflow were run in a Debian container (ARM, Node.js 22, PostgreSQL 16): lint, types, unit, integration, TypeScript SDK and all 24 end-to-end tests pass, the last with the Chromium of Debian. This found two tests that depended on the machine: one compared a rounded percentile exactly, one server listened on IPv6 only. Both are corrected; the app was not affected. Under heavy load from other work, 6 integration tests failed, 4 of them by running out of time or waiting too long; run alone they passed twice.
 
-The Python SDK was tested on 3.9 and 3.13, on macOS.
+The CI workflow then ran on GitHub, on x86. Its first run found a test that looked for a tab before the page had loaded, and that the newest Ubuntu image has no Python 3.9. Since then all jobs pass: lint, types, 196 unit, 190 integration and 24 end-to-end tests, both SDKs with Python 3.9 and 3.13, and building and starting the Docker image.
 
 ## Reviews
 
@@ -88,8 +88,6 @@ The final audit found two defects that the tests had missed, because both appear
 
 ## Not run
 
-- **The CI workflow on GitHub.** Only its steps were run, on the machine above. Its image job was not repeated as written.
-- **The image on x86.** It was built on ARM only.
 - **A public certificate.** Caddy signed its own for `localhost`; getting one from a public authority needs a real domain. The nginx example was not run.
 - **OpenAI, Anthropic and Gemini.** The adapters are tested against a local fake server, never against the real services.
 - **An installation on another machine**, on Linux outside Docker, or on Windows.
