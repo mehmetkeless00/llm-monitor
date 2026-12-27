@@ -53,9 +53,7 @@ test("a viewer can look but not change, and never sees API keys", async ({ brows
   const owner = await browser.newContext({ storageState: OWNER.file });
   const page = await owner.newPage();
   await page.goto("/settings");
-  // Members are on the settings page or behind a tab of it.
-  const tab = page.getByRole("link", { name: /^Members/ });
-  if (await tab.count()) await tab.click();
+  await page.getByRole("link", { name: /^Members/ }).click();
   await page.getByRole("button", { name: "Add member" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Name").fill("Vera Viewer");
