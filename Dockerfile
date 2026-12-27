@@ -16,10 +16,11 @@ RUN pnpm build && pnpm --filter web build:scripts
 FROM node:22-bookworm-slim
 WORKDIR /app/apps/web
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3100 HOSTNAME=0.0.0.0
-COPY --from=build --chown=node:node /repo/apps/web/.next/standalone /app
-COPY --from=build --chown=node:node /repo/apps/web/.next/static ./.next/static
-COPY --from=build --chown=node:node /repo/apps/web/dist ./dist
-COPY --from=build --chown=node:node /repo/apps/web/drizzle ./drizzle
+# Owned by root: the running process cannot change its own code.
+COPY --from=build /repo/apps/web/.next/standalone /app
+COPY --from=build /repo/apps/web/.next/static ./.next/static
+COPY --from=build /repo/apps/web/dist ./dist
+COPY --from=build /repo/apps/web/drizzle ./drizzle
 USER node
 EXPOSE 3100
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \

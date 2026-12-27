@@ -1,4 +1,5 @@
 /** Each test here keeps a finding of the security review of 2026-12-27 from coming back. */
+import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { login, setupState } from "@/server/auth/accounts";
@@ -57,6 +58,37 @@ describe("accounts", () => {
       await reset;
       expect(session && (await readSession(session.token))).toBeNull();
     }
+  });
+
+  it("second audit: an owner cannot reset the own password, however the id is written", async () => {
+    for (const id of [t.ctx.userId, t.ctx.userId.toUpperCase()]) {
+      await expect(resetMemberPassword(t.ctx, id, "a completely new password")).rejects.toMatchObject({ code: "invalid_request" });
+    }
+  });
+
+  it("second audit: a blocked address cannot use up the attempts of an account", async () => {
+    const { userEmail: email } = await member();
+    const ip = randomUUID();
+    await db().execute(sql`insert into rate_limits (key, window_start, count) values (${`login:ip:${ip}`}, now(), 50)`);
+    for (let i = 0; i < 12; i++) await expect(login({ email, password: "wrong" }, ip)).rejects.toMatchObject({ code: "rate_limited" });
+    await expect(login({ email, password }, null)).resolves.toBeTruthy();
+  });
+
+  it("second audit: an address that a client wrote into the header is ignored", async () => {
+    const read = async (trust: string, hops: string, header: string | null) => {
+      vi.resetModules();
+      vi.stubEnv("TRUST_PROXY", trust);
+      vi.stubEnv("TRUST_PROXY_HOPS", hops);
+      return (await import("@/server/lib/client-ip")).forwardedIp(header);
+    };
+    expect(await read("false", "1", "1.1.1.1")).toBeNull();
+    expect(await read("true", "1", null)).toBeNull();
+    expect(await read("true", "1", "6.6.6.6, 1.1.1.1")).toBe("1.1.1.1");
+    expect(await read("true", "2", "6.6.6.6, 1.1.1.1, 10.0.0.1")).toBe("1.1.1.1");
+    // Fewer entries than proxies: the request did not come the expected way.
+    expect(await read("true", "2", "6.6.6.6")).toBeNull();
+    vi.unstubAllEnvs();
+    vi.resetModules();
   });
 
   it("M3: production setup needs a token", async () => {

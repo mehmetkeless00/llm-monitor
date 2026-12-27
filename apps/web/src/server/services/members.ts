@@ -110,7 +110,7 @@ export async function changeMemberRole(ctx: AuthContext, userId: string, role: R
       await tx.update(memberships).set({ role: next }).where(and(eq(memberships.orgId, ctx.orgId), eq(memberships.userId, userId)));
       await recordAudit(tx, ctx, "member.role_changed", { type: "user", id: userId }, { email: member.email, from: member.role, to: next });
     }
-    return { userId, name: member.name, email: member.email, role: next, joinedAt: member.joinedAt, isYou: userId === ctx.userId };
+    return { userId, name: member.name, email: member.email, role: next, joinedAt: member.joinedAt, isYou: userId.toLowerCase() === ctx.userId };
   });
 }
 
@@ -129,7 +129,8 @@ export async function removeMember(ctx: AuthContext, userId: string): Promise<vo
 export async function resetMemberPassword(ctx: AuthContext, userId: string, newPassword: string): Promise<void> {
   authorize(ctx, "members");
   // A stolen session must not be able to replace its own password without knowing it.
-  if (userId === ctx.userId) throw new AppError("invalid_request", "Change your own password in your account settings.");
+  // PostgreSQL reads ids in any case, so this comparison must too.
+  if (userId.toLowerCase() === ctx.userId) throw new AppError("invalid_request", "Change your own password in your account settings.");
   const passwordHash = await hashPassword(passwordSchema.parse(newPassword));
   await changeMembers(ctx, async (tx) => {
     const member = await requireMember(tx, ctx, userId);

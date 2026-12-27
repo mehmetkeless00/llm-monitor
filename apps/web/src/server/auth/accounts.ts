@@ -41,8 +41,9 @@ export async function login(input: { email: string; password: string }, ip: stri
   if (!email.success || typeof input.password !== "string" || input.password.length > 200) throw badLogin();
   const known = knownDevice(email.data, device);
   const counter = known ? `login:device:${known}` : `login:email:${email.data}`;
-  await rateLimit(counter, 10, 15 * 60);
+  // The address first: one that is blocked must not use up the attempts of an account.
   if (ip) await rateLimit(`login:ip:${ip}`, 50, 15 * 60);
+  await rateLimit(counter, 10, 15 * 60);
 
   const [user] = await db().select().from(users).where(eq(users.email, email.data));
   const valid = user ? await verifyPassword(input.password, user.passwordHash) : await verifyAgainstNothing(input.password);

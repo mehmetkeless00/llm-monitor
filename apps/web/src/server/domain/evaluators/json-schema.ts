@@ -1,4 +1,4 @@
-import { Ajv, type ErrorObject, type Options } from "ajv";
+import { Ajv, type ErrorObject, type Options, type ValidateFunction } from "ajv";
 import { Ajv2020 } from "ajv/dist/2020";
 import { RE2JS } from "re2js";
 import type { Json, JsonObject } from "../../db/schema";
@@ -12,9 +12,9 @@ const TIME_LIMIT_MS = 500;
 const re2 = Object.assign(
   (pattern: string) => {
     if (pattern.length > LIMITS.pattern) throw new EvaluatorError(`A pattern in the schema is longer than ${LIMITS.pattern} characters.`);
-    const compiled = RE2JS.compile(RE2JS.translateRegExp(pattern));
+    const regex = RE2JS.compile(RE2JS.translateRegExp(pattern));
     // Ajv keys compiled patterns by toString(); without it every pattern would share the first one.
-    return { test: (value: string) => compiled.test(value), toString: () => pattern };
+    return { test: (value: string) => regex.test(value), toString: () => pattern };
   },
   { code: "re2" },
 );
@@ -49,12 +49,22 @@ export function checkSchemaShape(schema: Json): string | null {
   return walk(schema, 0) ?? (JSON.stringify(schema).length > LIMITS.schema ? `The schema is longer than ${LIMITS.schema} characters.` : null);
 }
 
-/** A new Ajv per call: it caches every schema it compiles, so a shared one would grow for ever. */
-function compile(schema: JsonObject) {
+/** The last few schemas: a request checks its schemas first and uses them afterwards. */
+const compiled = new Map<string, ValidateFunction>();
+const MAX_COMPILED = 50;
+
+/** A new Ajv per schema: it keeps every schema it compiles, so a shared one would grow for ever. */
+function compile(schema: JsonObject): ValidateFunction {
+  const key = JSON.stringify(schema);
+  const known = compiled.get(key);
+  if (known) return known;
   const dialect = typeof schema.$schema === "string" ? schema.$schema : "";
   const ajv = dialect.includes("2020-12") ? new Ajv2020(OPTIONS) : new Ajv(OPTIONS);
   try {
-    return withTimeLimit(TIME_LIMIT_MS, () => ajv.compile(schema));
+    const validate = withTimeLimit(TIME_LIMIT_MS, () => ajv.compile(schema));
+    if (compiled.size >= MAX_COMPILED) compiled.delete(compiled.keys().next().value!);
+    compiled.set(key, validate);
+    return validate;
   } catch (error) {
     if (isTimeout(error)) throw new EvaluatorError("The schema is too complex.");
     throw new EvaluatorError(`The schema is not valid: ${error instanceof Error ? error.message.slice(0, 300) : "unknown problem"}`);
@@ -77,22 +87,19 @@ const describe = (error: ErrorObject | undefined) =>
 
 export function prepareJsonSchema({ schema }: { schema: JsonObject }): Prepared {
   const validate = compile(schema);
-  let tooSlow = false;
   return ({ output }) => {
-    // One timeout is enough: the rest of the run must not block the process again.
-    if (tooSlow) throw new EvaluatorError("The schema takes too long to check.");
     let value: unknown;
     try {
       value = JSON.parse(output);
     } catch {
       return verdict(false, "The answer is not valid JSON.");
     }
+    let valid: unknown;
     try {
-      const valid = withTimeLimit(TIME_LIMIT_MS, () => validate(value));
-      return valid ? verdict(true, "The answer follows the schema.") : verdict(false, `${describe(validate.errors?.[0])}.`);
-    } catch (error) {
-      tooSlow = isTimeout(error);
-      throw new EvaluatorError(tooSlow ? "The schema takes too long to check." : "The answer could not be checked against the schema.");
+      valid = validate(value);
+    } catch {
+      throw new EvaluatorError("The answer could not be checked against the schema.");
     }
+    return valid ? verdict(true, "The answer follows the schema.") : verdict(false, `${describe(validate.errors?.[0])}.`);
   };
 }

@@ -11,6 +11,7 @@ x-app: &app
     SETUP_TOKEN: ${SETUP_TOKEN:-}
     DEMO_MODE: ${DEMO_MODE:-false}
     TRUST_PROXY: ${TRUST_PROXY:-false}
+    TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
     LOG_LEVEL: ${LOG_LEVEL:-info}
     DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-10}
     INGEST_RATE_LIMIT_PER_MINUTE: ${INGEST_RATE_LIMIT_PER_MINUTE:-600}
@@ -23,6 +24,8 @@ x-app: &app
     GEMINI_API_KEY: ${GEMINI_API_KEY:-}
   security_opt: ["no-new-privileges:true"]
   cap_drop: [ALL]
+  read_only: true
+  tmpfs: [/tmp]
 
 services:
   db:

@@ -20,6 +20,7 @@ import {
   type TraceState,
 } from "../domain/telemetry";
 import { hashToken } from "../lib/crypto";
+import { forwardedIp } from "../lib/client-ip";
 import { env } from "../lib/env";
 import { AppError } from "../lib/errors";
 import { issues as zodIssues } from "../lib/http";
@@ -73,7 +74,7 @@ export async function authenticateRequest(request: Request): Promise<ApiKeyConte
     context = await authenticateApiKey(request.headers.get("authorization"));
   } catch (error) {
     if (error instanceof AppError && error.code === "unauthenticated") {
-      const ip = env().TRUST_PROXY ? request.headers.get("x-forwarded-for")?.split(",")[0]?.trim().slice(0, 64) : null;
+      const ip = forwardedIp(request.headers.get("x-forwarded-for"));
       await rateLimit(`api:bad-key:${ip || "all"}`, ip ? 60 : 600, 60);
     }
     throw error;

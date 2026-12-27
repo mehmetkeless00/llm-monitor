@@ -6,16 +6,23 @@ import { characters, evaluateExpression, ExpressionError, parseExpression, words
 import { checkSchema, prepareJsonSchema } from "./json-schema";
 import { judge } from "./judge";
 import { EVALUATORS, LIMITS, type EvaluatorMeta, type EvaluatorType } from "./metadata";
+import { isTimeout, withTimeLimit } from "./time-limit";
 import { asText, EvaluatorError, requireExpected, verdict, type EvaluationItem, type JudgeComplete, type Outcome, type Prepared } from "./types";
 
 export { EVALUATORS, LIMITS } from "./metadata";
 export type { EvaluatorField, EvaluatorMeta, EvaluatorType } from "./metadata";
+export { withSharedBudget } from "./time-limit";
 export { EvaluatorError } from "./types";
 export type { EvaluationItem, JudgeComplete, JudgeRequest, Outcome } from "./types";
 
-type Deps = { complete?: JudgeComplete };
+/** `pause` runs after a step that used up its time, so that others get a turn. It may throw to end the run. */
+type Deps = { complete?: JudgeComplete; pause?: () => Promise<void> };
 type Definition<P> = { params: z.ZodType<P>; prepare: (params: P, deps: Deps) => Prepared };
 const define = <P>(definition: Definition<P>) => definition;
+
+/** The longest time the evaluators of one item may hold the process without a pause. */
+const STEP_LIMIT_MS = 400;
+const TOO_SLOW: Outcome = { score: null, passed: null, reason: "This evaluator takes too long on these answers. Use a simpler one or shorter answers." };
 
 const flag = (fallback: boolean) => z.boolean().default(fallback);
 const passScore = (fallback: number) => z.number().min(0).max(1).default(fallback);
@@ -30,9 +37,10 @@ function compileRegex(pattern: string, flags: string): RE2JS {
 
 function regexProblem(pattern: string, flags: string): string | null {
   try {
-    compileRegex(pattern, flags);
+    withTimeLimit(STEP_LIMIT_MS, () => compileRegex(pattern, flags));
     return null;
   } catch (error) {
+    if (isTimeout(error)) return "This regular expression is too complex.";
     // RE2 says "error parsing regexp: missing closing ): `(abc`".
     const reason = /^error parsing regexp: (.{1,200})$/s.exec(error instanceof Error ? error.message : "")?.[1];
     const hint = reason?.startsWith("invalid or unsupported Perl syntax") || /`\\\d/.test(reason ?? "") ? " Lookahead, lookbehind and backreferences are not supported." : "";
@@ -224,15 +232,33 @@ export async function evaluate(
   deps: Deps = {},
 ): Promise<Outcome> {
   const { params: schema, prepare } = definitionOf(type);
-  return attempt(prepare(schema.parse(params ?? {}), deps), item);
+  const run = prepare(schema.parse(params ?? {}), deps);
+  if (evaluatorMeta(type)?.usesModel) return attempt(run, item);
+  try {
+    return withTimeLimit(STEP_LIMIT_MS, () => attemptNow(run, item));
+  } catch (error) {
+    if (isTimeout(error)) return TOO_SLOW;
+    throw error;
+  }
 }
 
+function unjudged(error: unknown): Outcome {
+  if (error instanceof EvaluatorError) return { score: null, passed: null, reason: error.message };
+  throw error;
+}
 async function attempt(prepared: Prepared, item: EvaluationItem): Promise<Outcome> {
   try {
     return await prepared(item);
   } catch (error) {
-    if (error instanceof EvaluatorError) return { score: null, passed: null, reason: error.message };
-    throw error;
+    return unjudged(error);
+  }
+}
+/** For evaluators that call no model: they are synchronous. */
+function attemptNow(prepared: Prepared, item: EvaluationItem): Outcome {
+  try {
+    return prepared(item) as Outcome;
+  } catch (error) {
+    return unjudged(error);
   }
 }
 
@@ -245,16 +271,54 @@ export type ItemScore = {
   details: EvaluatorResult[];
 };
 
-/** Compiles the evaluators once and returns a function that scores one item. */
+/**
+ * Compiles the evaluators once and returns a function that scores one item.
+ * No step holds the process longer than `STEP_LIMIT_MS`. One clock covers all cheap
+ * evaluators of an item, because each clock costs a thread. When it runs out, the
+ * evaluator that was running gets a clock of its own; if that runs out too, it is
+ * not tried again in this run.
+ */
 export function createScorer(configs: readonly EvaluatorConfig[], passThreshold: number, deps: Deps = {}) {
+  const { pause = () => new Promise<void>((resolve) => setImmediate(resolve)) } = deps;
   const prepared = configs.map((config) => {
     if (!isEvaluatorType(config.type)) throw new EvaluatorError(`Unknown evaluator "${config.type}".`);
     const { params, prepare } = definitionOf(config.type);
-    return { type: config.type, weight: config.weight ?? 1, run: prepare(params.parse(config.params ?? {}), deps) };
+    const run = prepare(params.parse(config.params ?? {}), deps);
+    return { type: config.type, weight: config.weight ?? 1, run, usesModel: evaluatorMeta(config.type)!.usesModel, tooSlow: false };
   });
   return async (item: EvaluationItem): Promise<ItemScore> => {
-    const details: EvaluatorResult[] = [];
-    for (const { type, run } of prepared) details.push({ type, ...(await attempt(run, item)) });
+    const outcomes: Outcome[] = [];
+    /** Continues with evaluator number `outcomes.length`. Returns false when the time ran out. */
+    const advance = (atMost: number): boolean => {
+      try {
+        withTimeLimit(STEP_LIMIT_MS, () => {
+          for (let n = 0; n < atMost; n++) {
+            const next = prepared[outcomes.length];
+            if (!next || next.usesModel) return;
+            outcomes.push(next.tooSlow ? TOO_SLOW : attemptNow(next.run, item));
+          }
+        });
+        return true;
+      } catch (error) {
+        if (isTimeout(error)) return false;
+        throw error;
+      }
+    };
+    while (outcomes.length < prepared.length) {
+      const next = prepared[outcomes.length]!;
+      if (next.usesModel) {
+        outcomes.push(await attempt(next.run, item));
+      } else if (!advance(Infinity)) {
+        await pause();
+        const interrupted = prepared[outcomes.length];
+        if (interrupted && !interrupted.usesModel && !advance(1)) {
+          interrupted.tooSlow = true;
+          outcomes.push(TOO_SLOW);
+          await pause();
+        }
+      }
+    }
+    const details = outcomes.map((outcome, i) => ({ type: prepared[i]!.type, ...outcome }));
     return combine(details, prepared.map(({ weight }) => weight), passThreshold);
   };
 }

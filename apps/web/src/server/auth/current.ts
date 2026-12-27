@@ -2,6 +2,7 @@ import "server-only";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { cache } from "react";
+import { forwardedIp } from "../lib/client-ip";
 import { env } from "../lib/env";
 import type { AuthContext } from "./context";
 import { deleteSession, readSession } from "./sessions";
@@ -23,7 +24,11 @@ export async function requireUser(): Promise<AuthContext> {
 }
 
 export async function startSession(session: { token: string; expiresAt: Date }): Promise<void> {
-  (await cookies()).set(cookieName(), session.token, { ...cookieOptions(), expires: session.expiresAt });
+  const jar = await cookies();
+  // Signing in again replaces the session of this browser instead of leaving it open.
+  const old = jar.get(cookieName())?.value;
+  if (old) await deleteSession(old);
+  jar.set(cookieName(), session.token, { ...cookieOptions(), expires: session.expiresAt });
 }
 
 /** See `login`: gives this browser its own count of failed sign-ins. */
@@ -40,7 +45,4 @@ export async function endSession(): Promise<void> {
   jar.set(cookieName(), "", { ...cookieOptions(), maxAge: 0 });
 }
 
-export async function clientIp(): Promise<string | null> {
-  if (!env().TRUST_PROXY) return null;
-  return (await headers()).get("x-forwarded-for")?.split(",")[0]?.trim() || null;
-}
+export const clientIp = async () => forwardedIp((await headers()).get("x-forwarded-for"));

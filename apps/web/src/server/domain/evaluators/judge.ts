@@ -21,7 +21,9 @@ const verdictSchema = z.strictObject({ score: z.number().min(0).max(1), reason: 
 
 /** One surrounding code fence is accepted. Anything else that is not the exact object is no verdict. */
 export function parseVerdict(text: string): { score: number; reason: string } | null {
-  const body = /^```(?:json)?\s*\n([\s\S]*)\n```$/.exec(text.trim())?.[1] ?? text;
+  let body = text.trim();
+  const firstLine = body.indexOf("\n");
+  if (firstLine > 0 && body.endsWith("\n```") && /^```(?:json)?\s*$/.test(body.slice(0, firstLine))) body = body.slice(firstLine + 1, -4);
   try {
     const { score, reason } = verdictSchema.parse(JSON.parse(body));
     return { score, reason: reason.slice(0, 1_000) };

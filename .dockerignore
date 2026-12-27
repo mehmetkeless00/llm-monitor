@@ -5,7 +5,8 @@
 **/playwright-report
 .git
 .local
-.env
-.env.*
+**/.env
+**/.env.*
+**/e2e
 docs
 packages/sdk-python

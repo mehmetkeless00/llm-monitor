@@ -19,6 +19,8 @@ const schema = z.object({
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
   DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
   TRUST_PROXY: flag(false),
+  /** Proxies between the internet and the app. */
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(1).max(10).default(1),
   INGEST_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).default(600),
   INGEST_EVENTS_PER_MINUTE: z.coerce.number().int().min(500).default(60_000),
   INGEST_MAX_BODY_BYTES: z.coerce.number().int().min(1024).max(32 * 1024 * 1024).default(4 * 1024 * 1024),

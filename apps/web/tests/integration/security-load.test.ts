@@ -1,11 +1,12 @@
 /** Each test here keeps a finding of the security review of 2026-12-27 from coming back. */
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
+import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { login } from "@/server/auth/accounts";
-import { closeDb } from "@/server/db/client";
+import { closeDb, db } from "@/server/db/client";
 import { createDataset, importItems } from "@/server/services/datasets";
-import { createRun } from "@/server/services/evaluations";
+import { createRun, submitEvaluation } from "@/server/services/evaluations";
 import { ingest } from "@/server/services/ingest";
 import { createTenant } from "./helpers";
 import { attribute, otlp, otlpSpan } from "./otlp-request";
@@ -65,6 +66,59 @@ describe("one request cannot stop the server", () => {
     const evaluators = [1, 2].map(() => ({ type: "custom", params: { expression } }));
     const blocked = await longestBlock(() => createRun(t.ctx, { datasetId: set.id, target: { source: "recorded" }, evaluators }).catch((e) => expect(e.code).toBe("invalid_request")));
     expect(blocked).toBeLessThan(1_500);
+  });
+
+  /** `count` schemas that each take long to compile and are never the same. */
+  const heavySchemas = (count: number) =>
+    Array.from({ length: count }, (_, n) => ({
+      type: "json_schema",
+      params: { schema: { type: "object", properties: Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`p${n}_${i}`, { type: "string", pattern: `(a{1,90}|b${randomUUID().slice(0, 6)}){1,9}` }])) } },
+    }));
+
+  it("second audit: schemas are not compiled for a dataset that does not exist", async () => {
+    const blocked = await longestBlock(() => expect(submitEvaluation(t.key, { datasetId: randomUUID(), evaluators: heavySchemas(10), outputs: [] })).rejects.toMatchObject({ code: "not_found" }));
+    expect(blocked).toBeLessThan(200);
+  });
+
+  it("second audit: checking many schemas has one budget", async () => {
+    const tenant = await createTenant();
+    const set = await createDataset(tenant.ctx, tenant.project.id, { name: "s" });
+    const blocked = await longestBlock(() => submitEvaluation(tenant.key, { datasetId: set.id, evaluators: heavySchemas(10), outputs: [] }).catch(() => {}));
+    expect(blocked).toBeLessThan(1_200);
+  });
+
+  // No pattern to it, so RE2 cannot reuse what it learned about earlier parts.
+  let seed = 7;
+  const aOrB = Array.from({ length: 99_000 }, () => "ab"[(seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) > 1_073_741_823 ? 1 : 0]).join("");
+
+  it.each([
+    ["regex", { type: "regex", params: { pattern: "(?:[ab]*a[ab]{12}){1,60}[yz]" } }, null, aOrB],
+    ["contains", { type: "contains", params: {} }, Array.from({ length: 11_000 }, (_, i) => `xx${i}`), "x".repeat(99_000)],
+  ])("second audit: one slow %s evaluator on one item is stopped", async (_, evaluator, expected, recordedOutput) => {
+    const tenant = await createTenant();
+    const set = await createDataset(tenant.ctx, tenant.project.id, { name: "s" });
+    await importItems(tenant.ctx, set.id, JSON.stringify([{ input: "q", expected, recordedOutput }]));
+    let run: Awaited<ReturnType<typeof createRun>> | undefined;
+    const blocked = await longestBlock(async () => {
+      run = await createRun(tenant.ctx, { datasetId: set.id, target: { source: "recorded" }, evaluators: [evaluator, { type: "length", params: { min: 1 } }] });
+    });
+    expect(blocked).toBeLessThan(1_000);
+    // The other evaluator still gives its score.
+    expect(run).toMatchObject({ status: "completed", erroredItems: 1, avgScore: null });
+    const [{ count }] = (await db().execute<{ count: number }>(sql`select count from rate_limits where key = ${`eval-time:${tenant.ctx.orgId}`}`)).rows as [{ count: number }];
+    expect(count).toBeGreaterThan(100);
+  });
+
+  it("second audit: a workspace that used up its scoring time has to wait, others do not", async () => {
+    const [busy, other] = [await createTenant(), await createTenant()];
+    const run = async (tenant: Tenant) => {
+      const set = await createDataset(tenant.ctx, tenant.project.id, { name: randomUUID() });
+      await importItems(tenant.ctx, set.id, JSON.stringify([{ input: "q", recordedOutput: "a" }]));
+      return createRun(tenant.ctx, { datasetId: set.id, target: { source: "recorded" }, evaluators: [{ type: "length", params: { min: 1 } }] });
+    };
+    await db().execute(sql`insert into rate_limits (key, window_start, count) values (${`eval-time:${busy.ctx.orgId}`}, now(), 15001)`);
+    await expect(run(busy)).rejects.toMatchObject({ code: "rate_limited" });
+    expect((await run(other)).status).toBe("completed");
   });
 
   it("M2: a flood of sign-ins leaves the thread pool usable", async () => {

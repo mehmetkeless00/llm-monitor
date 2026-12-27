@@ -20,7 +20,7 @@ import {
   type PromptMessage,
 } from "../db/schema";
 import { calculateCost, fromUnits, selectPrice, toUnits, type Price } from "../domain/cost";
-import { createScorer, EvaluatorError, evaluatorConfigsSchema, usesModel, type ItemScore } from "../domain/evaluators";
+import { createScorer, EvaluatorError, evaluatorConfigsSchema, usesModel, withSharedBudget, type ItemScore } from "../domain/evaluators";
 import { cleanString, isObject } from "../domain/payload";
 import { renderPrompt } from "../domain/prompt";
 import { redactString } from "../domain/redaction";
@@ -43,6 +43,12 @@ const MAX_ATTEMPTS = 5;
 /** Scoring in the request shares the process with everyone else, so it pauses often and ends early. */
 const SCORING_SLICE_MS = 15;
 const SCORING_BUDGET_MS = 5_000;
+/** For checking and compiling all evaluators of a request. */
+const CHECK_BUDGET_MS = 500;
+/** What one workspace may use of the web process in a minute, for checking and scoring together. */
+const SCORING_MS_PER_MINUTE = 15_000;
+const MAX_WAITING = 50;
+const MAX_WAITING_PER_WORKSPACE = 10;
 
 const label = (max: number) => z.string().trim().max(max).transform(cleanString);
 const optionalLabel = (max: number) => label(max).optional().transform((value) => value || undefined);
@@ -154,6 +160,54 @@ type Plan = {
   redact: boolean;
 };
 
+type Clock = { ms: number };
+let turn: Promise<void> = Promise.resolve();
+const waiting = new Map<string, number>();
+
+/**
+ * Runs CPU-heavy work, one piece at a time, and charges its time to the workspace.
+ * Waiting in line makes the limit hold for many requests at once: each one is
+ * checked after the time of the one before it was charged.
+ */
+async function scoringTurn<T>(orgId: string, work: (clock: Clock) => T | Promise<T>): Promise<T> {
+  const mine = waiting.get(orgId) ?? 0;
+  const all = [...waiting.values()].reduce((sum, n) => sum + n, 0);
+  if (mine >= MAX_WAITING_PER_WORKSPACE || all >= MAX_WAITING) {
+    throw new AppError("unavailable", "Too many evaluations are running. Try again in a moment.", { headers: { "retry-after": "5" } });
+  }
+  waiting.set(orgId, mine + 1);
+  const before = turn;
+  let done!: () => void;
+  turn = new Promise((resolve) => (done = resolve));
+  await before;
+  const key = `eval-time:${orgId}`;
+  const clock: Clock = { ms: 0 };
+  try {
+    await rateLimit(key, SCORING_MS_PER_MINUTE, 60, 0);
+    return await work(clock);
+  } finally {
+    try {
+      if (clock.ms >= 1) await rateLimit(key, Infinity, 60, Math.ceil(clock.ms));
+    } finally {
+      const left = waiting.get(orgId)! - 1;
+      if (left) waiting.set(orgId, left);
+      else waiting.delete(orgId);
+      done();
+    }
+  }
+}
+
+/** Checking evaluators compiles their patterns and schemas, so it counts as work too. */
+const parseTimed = <T>(orgId: string, parse: () => T): Promise<T> =>
+  scoringTurn(orgId, (clock) => {
+    const started = performance.now();
+    try {
+      return withSharedBudget(CHECK_BUDGET_MS, parse);
+    } finally {
+      clock.ms = performance.now() - started;
+    }
+  });
+
 /**
  * Starts a run. Recorded or submitted answers with deterministic evaluators are scored
  * at once and the run comes back completed. Anything that calls a model is queued for the worker.
@@ -162,7 +216,7 @@ export async function createRun(ctx: AuthContext, input: CreateRunInput): Promis
   // Access first: a caller without it learns nothing about the rest of the input.
   const dataset = await ownedDataset(ctx, String((input as { datasetId?: unknown } | null)?.datasetId ?? ""), "write");
   await rateLimit(`eval-run:${ctx.userId}`, 60, 60);
-  const data = createRunSchema.parse(input);
+  const data = await parseTimed(ctx.orgId, () => createRunSchema.parse(input));
   const project = await requireProject(ctx, dataset.projectId, "write");
 
   if (data.target.source === "provider") {
@@ -186,7 +240,7 @@ export async function createRun(ctx: AuthContext, input: CreateRunInput): Promis
   };
   const items = await loadItems(dataset.id);
   const queued = data.target.source === "provider" || usesModel(data.evaluators);
-  const id = queued ? await queueRun(plan, items) : await scoreNow(plan, items);
+  const id = queued ? await queueRun(plan, items) : await scoreNow(ctx.orgId, plan, items);
   // These can cost money, so it is on record who started them.
   if (queued) await recordAudit(db(), ctx, "evaluation.queued", { type: "eval_run", id }, { name: plan.name, providers: [...new Set(wanted)], items: items.length });
   return (await readRuns(sql`r.id = ${id}`))[0]!;
@@ -197,17 +251,19 @@ const unavailable = (id: string, isDemo: boolean) =>
 
 /** For the public API. Deterministic evaluators only, so an API key cannot spend money. */
 export async function submitEvaluation(ctx: ApiKeyContext, input: unknown): Promise<{ run: RunSummary; results: RunResult[] }> {
-  const data = submitEvaluationSchema.parse(input);
-  if (usesModel(data.evaluators)) throw new AppError("invalid_request", "The API accepts only evaluators that do not call a model.");
-  if (!isUuid(data.datasetId)) throw notFound("Dataset");
-  const [dataset] = await db()
-    .select()
-    .from(datasets)
-    .where(and(eq(datasets.id, data.datasetId), eq(datasets.projectId, ctx.projectId)));
+  // The dataset first: checking the evaluators is expensive.
+  const datasetId = isObject(input as Json) ? (input as { datasetId?: unknown }).datasetId : undefined;
+  const [dataset] = isUuid(datasetId)
+    ? await db().select().from(datasets).where(and(eq(datasets.id, datasetId), eq(datasets.projectId, ctx.projectId)))
+    : [];
+  if (!dataset && typeof datasetId === "string") throw notFound("Dataset");
+  const data = await parseTimed(ctx.orgId, () => submitEvaluationSchema.parse(input));
   if (!dataset) throw notFound("Dataset");
+  if (usesModel(data.evaluators)) throw new AppError("invalid_request", "The API accepts only evaluators that do not call a model.");
   const outputs = new Map(data.outputs.map(({ itemId, output }) => [itemId, output]));
   if (outputs.size !== data.outputs.length) throw new AppError("invalid_request", "An item appears more than once in the outputs.");
   const id = await scoreNow(
+    ctx.orgId,
     {
       dataset,
       name: data.name ?? `Run of ${dataset.name}`,
@@ -265,28 +321,38 @@ const masked = (score: ItemScore, redact: boolean): ItemScore => ({
   details: score.details.map((detail) => ({ ...detail, reason: stored(detail.reason, redact) ?? "" })),
 });
 
+async function scoreItems(plan: Plan, items: DatasetItem[], clock: Clock): Promise<Outcome[]> {
+  let slice = performance.now();
+  /** Lets others work. Only the time of this run is counted, not theirs. */
+  const pause = async () => {
+    clock.ms += performance.now() - slice;
+    slice = performance.now();
+    if (clock.ms > SCORING_BUDGET_MS) {
+      throw new AppError("invalid_request", "These evaluators take too long on this dataset. Use fewer or simpler ones, or shorter answers.");
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    slice = performance.now();
+  };
+  const outcomes: Outcome[] = [];
+  try {
+    const score = createScorer(plan.evaluators, plan.passThreshold, { pause });
+    for (const item of items) {
+      if (performance.now() - slice > SCORING_SLICE_MS) await pause();
+      const output = plan.target.source === "submitted" ? plan.outputs.get(item.id) : item.recordedOutput;
+      if (!output) outcomes.push(errored(item.id, missingAnswer(plan.target.source)));
+      else outcomes.push({ itemId: item.id, output: stored(output, plan.redact), ...masked(await score({ input: item.input, expected: item.expected, output }), plan.redact) });
+    }
+    return outcomes;
+  } finally {
+    clock.ms += performance.now() - slice;
+  }
+}
+
 /** Scores in memory and stores run and results together, so a crash leaves nothing half done. */
-async function scoreNow(plan: Plan, items: DatasetItem[]): Promise<string> {
+async function scoreNow(orgId: string, plan: Plan, items: DatasetItem[]): Promise<string> {
   checkItems(plan, items);
   const startedAt = new Date();
-  const score = createScorer(plan.evaluators, plan.passThreshold);
-  const outcomes: Outcome[] = [];
-  let slice = performance.now();
-  let busy = 0;
-  for (const item of items) {
-    const spent = performance.now() - slice;
-    if (spent > SCORING_SLICE_MS) {
-      busy += spent;
-      if (busy > SCORING_BUDGET_MS) {
-        throw new AppError("invalid_request", "These evaluators take too long on this dataset. Use fewer or simpler ones, or shorter answers.");
-      }
-      await new Promise((resolve) => setImmediate(resolve));
-      slice = performance.now();
-    }
-    const output = plan.target.source === "submitted" ? plan.outputs.get(item.id) : item.recordedOutput;
-    if (!output) outcomes.push(errored(item.id, missingAnswer(plan.target.source)));
-    else outcomes.push({ itemId: item.id, output: stored(output, plan.redact), ...masked(await score({ input: item.input, expected: item.expected, output }), plan.redact) });
-  }
+  const outcomes = await scoringTurn(orgId, (clock) => scoreItems(plan, items, clock));
   return db().transaction(async (tx) => {
     const [run] = await tx
       .insert(evalRuns)
