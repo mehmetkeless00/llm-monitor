@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { readableProjectIds, requireProject, type ApiKeyContext, type AuthContext } from "../auth/context";
 import { db, type Executor } from "../db/client";
@@ -128,11 +128,22 @@ type PromptRow = {
   published_at: string | null;
 };
 
-/** Versions come newest first. */
-export async function getPrompt(ctx: AuthContext, promptId: string): Promise<{ prompt: Prompt; versions: PromptVersion[] }> {
+/** Versions come newest first and without their text, see `versionMessages`. */
+export async function getPrompt(ctx: AuthContext, promptId: string): Promise<{ prompt: Prompt; versions: Omit<PromptVersion, "messages">[] }> {
   const prompt = await ownedPrompt(ctx, promptId, "read");
-  const versions = await db().select().from(promptVersions).where(eq(promptVersions.promptId, prompt.id)).orderBy(desc(promptVersions.version));
+  const { id, version, variables, note, status, createdBy, createdAt, publishedAt } = promptVersions;
+  const versions = await db().select({ id, promptId: promptVersions.promptId, version, variables, note, status, createdBy, createdAt, publishedAt }).from(promptVersions).where(eq(promptVersions.promptId, prompt.id)).orderBy(desc(promptVersions.version));
   return { prompt, versions };
+}
+
+/** The text of one or two versions of a prompt, by version id. */
+export async function versionMessages(ctx: AuthContext, promptId: string, versionIds: string[]): Promise<Map<string, PromptMessage[]>> {
+  const prompt = await ownedPrompt(ctx, promptId, "read");
+  const rows = await db()
+    .select({ id: promptVersions.id, messages: promptVersions.messages })
+    .from(promptVersions)
+    .where(and(eq(promptVersions.promptId, prompt.id), inArray(promptVersions.id, versionIds.slice(0, 2))));
+  return new Map(rows.map(({ id, messages }) => [id, messages]));
 }
 
 export type PublicPrompt = {

@@ -12,7 +12,7 @@ export const MAX_EVENTS = 500;
 export const MAX_PAYLOAD_BYTES = 256 * 1024;
 export const MAX_METADATA_BYTES = 32 * 1024;
 /** What repeated updates may add up to. Later keys are dropped past this. */
-const MAX_MERGED_METADATA_BYTES = 128 * 1024;
+export const MAX_MERGED_METADATA_BYTES = 128 * 1024;
 const MAX_ERROR_CHARS = 8_000;
 /** What is masked before an error message is cut to its final length. */
 const MAX_RAW_ERROR_CHARS = 64_000;
@@ -184,6 +184,7 @@ export function latency(startedAt: Date, endedAt: Date | null): number | null {
 const firstStart = (body: { startedAt?: Date; endedAt?: Date }, receivedAt: Date) =>
   body.startedAt ?? (body.endedAt && body.endedAt < receivedAt ? body.endedAt : receivedAt);
 
+/** Within one batch. The result is a change, which PostgreSQL merges into what is stored, see `mergedMetadata`. */
 function mergeMetadata(stored: JsonObject, sent: JsonObject | undefined): JsonObject {
   if (!sent) return stored;
   // fromEntries, not a spread, keeps a "__proto__" key as plain data.
@@ -212,6 +213,7 @@ export type SpanState = {
   priceId: string | null;
   errorType: string | null;
   errorMessage: string | null;
+  /** Only what this batch adds. Stored metadata is never loaded: a small batch could name many large records. */
   metadata: JsonObject;
   promptVersionId: string | null;
 };
@@ -278,6 +280,7 @@ export type TraceState = {
   userId: string | null;
   sessionId: string | null;
   tags: string[];
+  /** Only what this batch adds. Stored metadata is never loaded: a small batch could name many large records. */
   metadata: JsonObject;
   startedAt: Date;
   endedAt: Date | null;

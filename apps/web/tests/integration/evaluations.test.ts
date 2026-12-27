@@ -11,9 +11,8 @@ import { closeDb, db } from "@/server/db/client";
 import { datasetItems, apiKeys, evalResults, evalRuns, modelPrices, organizations, spanPayloads, spans, traces } from "@/server/db/schema";
 import { hashToken } from "@/server/lib/crypto";
 import {
-  addItem, addItemFromSpan, createDataset, deleteDataset, deleteItem, getDataset, getDatasetForKey, importItems, listDatasets, updateDataset, updateItem,
-} from "@/server/services/datasets";
-import { compareRuns, createRun, deleteRun, getRun, listRuns, processNextRun, submitEvaluation } from "@/server/services/evaluations";
+  addItem, addItemFromSpan, createDataset, deleteDataset, deleteItem, getDataset, getDatasetForKey, importItems, listDatasets, updateDataset, updateItem, exportDataset, getItem, itemIds as listItemIds } from "@/server/services/datasets";
+import { compareRuns, createRun, deleteRun, getRun, listRuns, processNextRun, submitEvaluation, MAX_SHOWN_CHARS } from "@/server/services/evaluations";
 import { createPrompt } from "@/server/services/prompts";
 import { addUser, createTenant } from "./helpers";
 import { TEST_DATABASE_URL } from "./env";
@@ -88,7 +87,17 @@ describe("datasets", () => {
     await expect(importItems(a.ctx, set.id, JSON.stringify(Array(999).fill({ input: "a" })))).rejects.toMatchObject({ code: "conflict" });
     const { items, total } = await getDataset(a.ctx, set.id);
     expect(total).toBe(2);
-    expect(items).toMatchObject([{ position: 1, input: "a", expected: null }, { position: 2, input: { q: 1 }, expected: ["x"], metadata: { k: "v" } }]);
+    expect(items).toMatchObject([{ position: 1, input: "a", expected: null }, { position: 2, input: '{"q": 1}', expected: '["x"]' }]);
+    expect(await getItem(a.ctx, set.id, items[1]!.id)).toEqual({ input: { q: 1 }, expected: ["x"], recordedOutput: null, metadata: { k: "v" } });
+    // What is exported can be imported again, unchanged.
+    const file = await exportDataset(a.ctx, set.id);
+    expect(JSON.parse(file.json)).toEqual({
+      name: file.name, description: expect.any(String),
+      items: [{ input: "a", expected: null, recordedOutput: null, metadata: {} }, { input: { q: 1 }, expected: ["x"], recordedOutput: null, metadata: { k: "v" } }],
+    });
+    const copy = await dataset([]);
+    expect(await importItems(a.ctx, copy.id, file.json)).toEqual({ added: 2 });
+    expect(JSON.parse((await exportDataset(a.ctx, (await dataset([])).id)).json).items).toEqual([]);
   });
 
   it("edits items, keeps positions apart under concurrency and stores awkward text", async () => {
@@ -112,6 +121,7 @@ describe("datasets", () => {
     const set = await dataset(texts.map((text) => ({ input: text, expected: text, recordedOutput: text })));
     const { items } = await getDataset(a.ctx, set.id);
     expect(items.map(({ input, expected }) => [input, expected])).toEqual(texts.map((text) => [text, text]));
+    for (const [i, { id }] of items.entries()) expect(await getItem(a.ctx, set.id, id)).toMatchObject({ input: texts[i], expected: texts[i], recordedOutput: texts[i] });
     expect((await updateItem(a.ctx, set.id, items[0]!.id, { input: "2", expected: "2", recordedOutput: "2" })).input).toBe("2");
     const run = await createRun(a.ctx, { datasetId: set.id, target: { source: "recorded" }, evaluators: exact });
     expect(run).toMatchObject({ passedItems: 5 });
@@ -361,6 +371,19 @@ describe("runs that call a model", () => {
     expect(calls).toHaveLength(0);
     expect((await getRun(ctx, run.id)).results[0]!.error).toContain("run on this machine");
   });
+
+  it("shows the start of long values and scores all of them", async () => {
+    const long = "x".repeat(MAX_SHOWN_CHARS + 1);
+    const set = await dataset([{ input: { q: [1] }, expected: `${long}y`, recordedOutput: `${long}y` }, { input: long, expected: "z", recordedOutput: `${long}z` }]);
+    const run = await createRun(a.ctx, { datasetId: set.id, target: { source: "recorded" }, evaluators: exact });
+    expect(run).toMatchObject({ passedItems: 1, failedItems: 1, evaluators: [{ type: "exact_match", params: expect.anything() }] });
+    const { results } = await getRun(a.ctx, run.id);
+    expect(results[0]).toMatchObject({ input: '{\n    "q": [\n        1\n    ]\n}', shortened: true });
+    for (const result of results) expect(result.output).toHaveLength(MAX_SHOWN_CHARS);
+    // A list names the evaluators without their settings.
+    expect((await listRuns(a.ctx, a.project.id, { datasetId: set.id })).runs[0]!.evaluators).toEqual([{ type: "exact_match", weight: 1 }]);
+    expect((await getDataset(a.ctx, set.id)).items[1]!.input.length).toBeLessThan(1_000);
+  });
 });
 
 describe("access", () => {
@@ -372,6 +395,9 @@ describe("access", () => {
     const reads = (ctx: AuthContext): Record<string, () => Promise<unknown>> => ({
       listDatasets: () => listDatasets(ctx, a.project.id),
       getDataset: () => getDataset(ctx, set.id),
+      getItem: () => getItem(ctx, set.id, itemId!),
+      itemIds: () => listItemIds(ctx, set.id),
+      exportDataset: () => exportDataset(ctx, set.id),
       listRuns: () => listRuns(ctx, a.project.id, { datasetId: set.id }),
       getRun: () => getRun(ctx, run.id),
       compareRuns: () => compareRuns(ctx, [run.id, second.id]),
@@ -391,6 +417,8 @@ describe("access", () => {
     for (const [name, call] of Object.entries({ ...reads(b.ctx), ...writes(b.ctx) })) await expect(call(), name).rejects.toMatchObject({ code: "not_found" });
     for (const [name, call] of Object.entries(writes(viewer))) await expect(call(), name).rejects.toMatchObject({ code: "forbidden" });
     for (const [name, call] of Object.entries(reads(viewer))) await expect(call(), name).resolves.toBeTruthy();
+    const theirs = await createDataset(b.ctx, b.project.id, { name: "theirs" });
+    await expect(getItem(b.ctx, theirs.id, itemId!)).rejects.toMatchObject({ code: "not_found" });
     await expect(getDatasetForKey(b.key, set.id)).rejects.toMatchObject({ code: "not_found" });
     await expect(submitEvaluation(b.key, { datasetId: set.id, outputs: [{ itemId, output: "a" }], evaluators: exact })).rejects.toMatchObject({ code: "not_found" });
     await expect(getRun(a.ctx, "nonsense")).rejects.toMatchObject({ code: "not_found" });

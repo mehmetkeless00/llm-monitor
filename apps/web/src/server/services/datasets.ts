@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, getTableColumns, sql } from "drizzle-orm";
+import { and, eq, getTableColumns, sql, type SQL } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { requireProject, type ApiKeyContext, type AuthContext } from "../auth/context";
@@ -8,6 +8,7 @@ import { datasetItems, datasets, spanPayloads, spans, type Json, type JsonObject
 import { cleanJson, cleanString, TOO_DEEP } from "../domain/payload";
 import { countValues } from "../lib/body-budget";
 import { AppError, notFound } from "../lib/errors";
+import { parseCost, reserveRead } from "../lib/read-budget";
 import { recordAudit } from "./audit";
 import { isUniqueViolation, ownedDataset } from "./owned";
 import { date, dateOrNull, isUuid, num } from "./sql";
@@ -111,7 +112,7 @@ type SummaryRow = {
  * become the number 1. An sql expression skips Drizzle's second pass.
  */
 const plain = <T>(column: AnyPgColumn) => sql<T>`${column}`;
-export const itemColumns = { ...getTableColumns(datasetItems), input: plain<Json>(datasetItems.input), expected: plain<Json | null>(datasetItems.expected) };
+const itemColumns = { ...getTableColumns(datasetItems), input: plain<Json>(datasetItems.input), expected: plain<Json | null>(datasetItems.expected) };
 
 export type Page = { limit?: number; offset?: number };
 export const pageOf = ({ limit = 50, offset = 0 }: Page, max = 200) => ({
@@ -119,30 +120,98 @@ export const pageOf = ({ limit = 50, offset = 0 }: Page, max = 200) => ({
   offset: Math.min(Math.max(Math.trunc(offset) || 0, 0), 1_000_000),
 });
 
-export async function getDataset(ctx: AuthContext, datasetId: string, page: Page = {}): Promise<{ dataset: Dataset; items: DatasetItem[]; total: number }> {
+/** An item in a list: the start of each value as text. `getItem` has the whole one. */
+export type ItemPreview = { id: string; position: number; input: string; expected: string | null; recordedOutput: string | null; sourceTraceId: string | null; sourceSpanId: string | null };
+const PREVIEW_CHARS = 700;
+
+/** A stored value as text, cut by PostgreSQL. Text stays as it is, anything else is printed. JSON null counts as no value. */
+export const valueText = (value: SQL, max: number, print = sql`${value}::text`) =>
+  sql<string | null>`left(case jsonb_typeof(${value}) when 'null' then null when 'string' then ${value} #>> '{}' else ${print} end, ${max}::int)`;
+
+export async function getDataset(ctx: AuthContext, datasetId: string, page: Page = {}): Promise<{ dataset: Dataset; items: ItemPreview[]; total: number }> {
   const dataset = await ownedDataset(ctx, datasetId, "read");
-  return { dataset, ...(await readItems(dataset.id, page)) };
+  const { limit, offset } = pageOf(page);
+  const [items, total] = await Promise.all([
+    db()
+      .select({
+        id: datasetItems.id,
+        position: datasetItems.position,
+        input: sql<string>`coalesce(${valueText(sql`${datasetItems.input}`, PREVIEW_CHARS)}, 'null')`,
+        expected: valueText(sql`${datasetItems.expected}`, PREVIEW_CHARS),
+        recordedOutput: sql<string | null>`left(${datasetItems.recordedOutput}, ${PREVIEW_CHARS}::int)`,
+        sourceTraceId: datasetItems.sourceTraceId,
+        sourceSpanId: datasetItems.sourceSpanId,
+      })
+      .from(datasetItems)
+      .where(eq(datasetItems.datasetId, dataset.id))
+      .orderBy(datasetItems.position, datasetItems.id)
+      .limit(limit)
+      .offset(offset),
+    countItems(dataset.id),
+  ]);
+  return { dataset, items, total };
 }
 
-/** For the SDKs: a dataset of the key's own project. */
-export async function getDatasetForKey(ctx: ApiKeyContext, datasetId: string, page: Page = {}): Promise<{ dataset: Dataset; items: DatasetItem[]; total: number }> {
+const countItems = (datasetId: string) => db().$count(datasetItems, eq(datasetItems.datasetId, datasetId));
+
+/** In dataset order. */
+export async function itemIds(ctx: AuthContext, datasetId: string): Promise<string[]> {
+  const { id } = await ownedDataset(ctx, datasetId, "read");
+  const rows = await db().select({ id: datasetItems.id }).from(datasetItems).where(eq(datasetItems.datasetId, id)).orderBy(datasetItems.position, datasetItems.id);
+  return rows.map((row) => row.id);
+}
+
+export type ItemValues = { input: Json; expected: Json | null; recordedOutput: string | null; metadata: JsonObject };
+
+/** One whole item, for the editor. */
+export async function getItem(ctx: AuthContext, datasetId: string, itemId: string): Promise<ItemValues> {
+  const { id } = await ownedDataset(ctx, datasetId, "read");
+  if (!isUuid(itemId)) throw notFound("Item");
+  const [row] = await db()
+    .select({
+      input: sql<string>`${datasetItems.input}::text`,
+      expected: sql<string | null>`${datasetItems.expected}::text`,
+      recordedOutput: datasetItems.recordedOutput,
+      metadata: sql<string>`${datasetItems.metadata}::text`,
+    })
+    .from(datasetItems)
+    .where(and(eq(datasetItems.id, itemId), eq(datasetItems.datasetId, id)));
+  if (!row) throw notFound("Item");
+  await reserveRead(ctx.orgId, parseCost([row.input, row.expected, row.metadata]));
+  return { input: JSON.parse(row.input), expected: row.expected === null ? null : JSON.parse(row.expected), recordedOutput: row.recordedOutput, metadata: JSON.parse(row.metadata) };
+}
+
+/** For the SDKs: a dataset of the key's own project. `items` is the text of a JSON array. */
+export async function getDatasetForKey(ctx: ApiKeyContext, datasetId: string, page: Page = {}): Promise<{ dataset: Dataset; items: string; total: number }> {
   if (!isUuid(datasetId)) throw notFound("Dataset");
   const [dataset] = await db()
     .select()
     .from(datasets)
     .where(and(eq(datasets.id, datasetId), eq(datasets.projectId, ctx.projectId)));
   if (!dataset) throw notFound("Dataset");
-  return { dataset, ...(await readItems(dataset.id, page)) };
+  const fields = sql`'id', id, 'input', input, 'expected', expected, 'metadata', metadata`;
+  return { dataset, total: await countItems(dataset.id), items: await itemsAsJson(ctx.orgId, dataset.id, fields, pageOf(page)) };
 }
 
-async function readItems(datasetId: string, page: Page) {
-  const { limit, offset } = pageOf(page);
-  const [items, total] = await Promise.all([
-    db().select(itemColumns).from(datasetItems).where(eq(datasetItems.datasetId, datasetId)).orderBy(datasetItems.position, datasetItems.id).limit(limit).offset(offset),
-    db().$count(datasetItems, eq(datasetItems.datasetId, datasetId)),
-  ]);
-  return { items, total };
+/** The text of a file that `importItems` reads again. */
+export async function exportDataset(ctx: AuthContext, datasetId: string): Promise<{ name: string; json: string }> {
+  const { id, name, description } = await ownedDataset(ctx, datasetId, "read");
+  const fields = sql`'input', input, 'expected', expected, 'recordedOutput', recorded_output, 'metadata', metadata`;
+  const items = await itemsAsJson(ctx.orgId, id, fields, { limit: MAX_DATASET_ITEMS, offset: 0 });
+  return { name, json: `{\n"name": ${JSON.stringify(name)},\n"description": ${JSON.stringify(description)},\n"items": ${items}\n}\n` };
 }
+
+/** PostgreSQL writes the JSON, so it never becomes objects here. */
+async function itemsAsJson(orgId: string, datasetId: string, fields: SQL, { limit, offset }: Required<Page>): Promise<string> {
+  const page = sql`(select * from dataset_items where dataset_id = ${datasetId} order by position, id limit ${limit} offset ${offset}) i`;
+  const size = await db().execute<{ bytes: string }>(sql`select coalesce(sum(${itemBytes}), 0) as bytes from ${page}`);
+  await reserveRead(orgId, num(size.rows[0]!.bytes) * 3);
+  const { rows } = await db().execute<{ items: string | null }>(sql`
+    select string_agg(json_build_object(${fields})::text, E',\\n' order by position, id) as items from ${page}`);
+  return `[${rows[0]!.items ?? ""}]`;
+}
+
+const itemBytes = sql`octet_length(input::text) + coalesce(octet_length(expected::text), 0) + coalesce(octet_length(recorded_output), 0) + octet_length(metadata::text)`;
 
 // --- Writing ---------------------------------------------------------------------
 
@@ -253,14 +322,16 @@ export async function addItemFromSpan(ctx: AuthContext, projectId: string, spanI
     if (dataset.projectId !== projectId) throw notFound("Dataset");
   }
   const [row] = await db()
-    .select({ traceId: spans.traceId, input: plain<Json | null>(spanPayloads.input), output: plain<Json | null>(spanPayloads.output) })
+    .select({ traceId: spans.traceId, input: sql<string | null>`${spanPayloads.input}::text`, output: sql<string | null>`${spanPayloads.output}::text` })
     .from(spans)
     .leftJoin(spanPayloads, and(eq(spanPayloads.projectId, spans.projectId), eq(spanPayloads.spanId, spans.id)))
     .where(and(eq(spans.projectId, projectId), eq(spans.id, spanId)));
   if (!row) throw notFound("Span");
-  if (row.input === null || row.input === "") throw new AppError("conflict", "The input of this span was not stored, so it cannot become a test case.");
-  const output = row.output === null ? null : typeof row.output === "string" ? row.output : JSON.stringify(row.output);
-  const item = datasetItemSchema.safeParse({ input: row.input, recordedOutput: output });
+  await reserveRead(ctx.orgId, parseCost([row.input, row.output]));
+  const [input, answer] = [row.input, row.output].map((text): Json => (text === null ? null : JSON.parse(text)));
+  if (input === null || input === undefined || input === "") throw new AppError("conflict", "The input of this span was not stored, so it cannot become a test case.");
+  const output = answer === null || answer === undefined ? null : typeof answer === "string" ? answer : JSON.stringify(answer);
+  const item = datasetItemSchema.safeParse({ input, recordedOutput: output });
   if (!item.success) throw new AppError("invalid_request", `The input or output of this span is too long. ${item.error.issues[0]!.message}`);
   // Created only now, so that a span that cannot be used leaves no empty dataset behind.
   const datasetId = "datasetId" in target ? target.datasetId : (await createDataset(ctx, projectId, target)).id;
@@ -293,7 +364,7 @@ async function insertItems(datasetId: string, items: NewItem[]): Promise<Dataset
 /** After a change, in its transaction: a dataset that became too large takes the change back. */
 async function checkSize(tx: Executor, datasetId: string): Promise<void> {
   const { rows } = await tx.execute<{ bytes: string }>(sql`
-    select coalesce(sum(octet_length(input::text) + coalesce(octet_length(expected::text), 0) + coalesce(octet_length(recorded_output), 0) + octet_length(metadata::text)), 0) as bytes
+    select coalesce(sum(${itemBytes}), 0) as bytes
     from dataset_items where dataset_id = ${datasetId}`);
   if (num(rows[0]!.bytes) > MAX_DATASET_BYTES) {
     throw new AppError("conflict", `A dataset holds at most ${MAX_DATASET_BYTES / 1_000_000} MB of text. Split it, or use shorter items.`);

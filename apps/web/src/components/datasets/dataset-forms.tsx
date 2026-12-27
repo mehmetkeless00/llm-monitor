@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import type { Json, JsonObject } from "@/server/db/schema";
-import { createDatasetAction, deleteDatasetAction, deleteItemAction, updateDatasetAction } from "@/server/actions/datasets";
+import { createDatasetAction, deleteDatasetAction, deleteItemAction, loadItemAction, updateDatasetAction } from "@/server/actions/datasets";
 import { plural } from "@/lib/format";
 import { readField, showField } from "@/lib/json-field";
 import { MAX_UPLOAD_BYTES, sendLargeForm, TOO_LARGE, tooLarge } from "@/lib/upload";
@@ -12,6 +12,7 @@ import { ConfirmButton } from "../ui/confirm";
 import { Dialog } from "../ui/dialog";
 import { Field, SelectField, TextArea, TextField } from "../ui/field";
 import { Form } from "../ui/form";
+import { Skeleton } from "../ui/panel";
 import { useAction } from "../ui/use-action";
 
 /** Creates a dataset, or edits the name and description of one. */
@@ -73,19 +74,69 @@ export function DeleteDataset({ dataset, runs }: { dataset: { id: string; name: 
   );
 }
 
-export type EditableItem = { id: string; position: number; input: Json; expected: Json | null; recordedOutput: string | null; metadata: JsonObject };
+type Values = { input: Json; expected: Json | null; recordedOutput: string | null; metadata: JsonObject };
 
-export function ItemDialog({ datasetId, item }: { datasetId: string; item?: EditableItem }) {
-  const initial = {
-    input: item ? showField(item.input) : "",
-    expected: item ? showField(item.expected) : "",
-    recordedOutput: item?.recordedOutput ?? "",
-    metadata: item && Object.keys(item.metadata).length ? JSON.stringify(item.metadata, null, 2) : "",
-  };
+/** Without an item it adds one. The list holds only the start of each value, so an item is loaded when it is opened. */
+export function ItemDialog({ datasetId, item }: { datasetId: string; item?: { id: string; position: number } }) {
   const [open, setOpen] = useState(false);
+  const [stored, setStored] = useState<Values>();
+  const [problem, setProblem] = useState<string>();
+  const load = async (id: string) => {
+    setStored(undefined);
+    setProblem(undefined);
+    try {
+      const result = await loadItemAction(datasetId, id);
+      if (result.ok) setStored(result.data);
+      else setProblem(result.message);
+    } catch {
+      setProblem("Could not reach the server.");
+    }
+  };
+  return (
+    <Dialog
+      open={open}
+      guard
+      wide
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next && item) void load(item.id);
+      }}
+      title={item ? `Edit item ${item.position}` : "Add item"}
+      trigger={
+        <Button size={item ? "sm" : "md"} aria-label={item ? `Edit item ${item.position}` : undefined}>
+          {item ? "Edit" : "Add item"}
+        </Button>
+      }
+    >
+      {problem && item ? (
+        <div className="flex flex-wrap items-center gap-3" role="alert">
+          <p className="text-danger">The item could not be loaded. {problem}</p>
+          <Button size="sm" onClick={() => load(item.id)}>
+            Try again
+          </Button>
+        </div>
+      ) : item && !stored ? (
+        <div role="status">
+          <span className="sr-only">Loading the item</span>
+          <Skeleton className="h-40" />
+        </div>
+      ) : (
+        <ItemForm datasetId={datasetId} itemId={item?.id ?? null} stored={item && stored} onClose={() => setOpen(false)} />
+      )}
+    </Dialog>
+  );
+}
+
+function ItemForm({ datasetId, itemId, stored, onClose }: { datasetId: string; itemId: string | null; stored?: Values; onClose: () => void }) {
+  const initial = {
+    input: stored ? showField(stored.input) : "",
+    expected: stored ? showField(stored.expected) : "",
+    recordedOutput: stored?.recordedOutput ?? "",
+    metadata: stored && Object.keys(stored.metadata).length ? JSON.stringify(stored.metadata, null, 2) : "",
+  };
   const [values, setValues] = useState(initial);
   const [local, setLocal] = useState<Record<string, string>>({});
-  const { run, pending, message, fields, reset } = useAction();
+  const { run, pending, message, fields } = useAction();
   const errors: Record<string, string> = Object.keys(local).length ? local : fields;
   const bind = (key: keyof typeof initial) => ({
     value: values[key], error: errors[key], mono: true,
@@ -93,7 +144,7 @@ export function ItemDialog({ datasetId, item }: { datasetId: string; item?: Edit
   });
   const submit = () => {
     // An untouched value goes back as it was: a stored number looks like text in the box.
-    const read = (key: "input" | "expected") => (item && values[key] === initial[key] ? { value: item[key] as Json } : readField(values[key]));
+    const read = (key: "input" | "expected") => (stored && values[key] === initial[key] ? { value: stored[key] as Json } : readField(values[key]));
     const input = read("input");
     const expected = read("expected");
     const metadata = values.metadata.trim() ? readField(values.metadata) : { value: {} };
@@ -105,37 +156,19 @@ export function ItemDialog({ datasetId, item }: { datasetId: string; item?: Edit
     if (Object.keys(problems).length || "error" in input || "error" in expected || "error" in metadata) return;
     run(
       () =>
-        sendLargeForm("dataset-item-save", datasetId, item?.id ?? null, {
+        sendLargeForm("dataset-item-save", datasetId, itemId, {
           input: input.value, expected: values.expected.trim() ? expected.value : null, recordedOutput: values.recordedOutput || null, metadata: metadata.value as JsonObject,
         }),
-      { inline: true, success: item ? "Item saved" : "Item added", onSuccess: () => setOpen(false) },
+      { inline: true, success: itemId ? "Item saved" : "Item added", onSuccess: onClose },
     );
   };
   return (
-    <Dialog
-      open={open}
-      guard
-      wide
-      onOpenChange={(next) => {
-        setOpen(next);
-        reset();
-        setLocal({});
-        if (next) setValues(initial);
-      }}
-      title={item ? `Edit item ${item.position}` : "Add item"}
-      trigger={
-        <Button size={item ? "sm" : "md"} aria-label={item ? `Edit item ${item.position}` : undefined}>
-          {item ? "Edit" : "Add item"}
-        </Button>
-      }
-    >
-      <Form submit={item ? "Save item" : "Add item"} pending={pending} fields={errors} message={Object.keys(errors).length ? undefined : message} onCancel={() => setOpen(false)} action={submit}>
-        <TextArea label="Input" rows={4} {...bind("input")} hint="Text, or JSON. The fields of an object fill the prompt variables with the same names; text fills {{ input }}." required />
-        <TextArea label="Expected answer" rows={3} {...bind("expected")} hint="Text or JSON. Optional, but most evaluators compare with it." />
-        <TextArea label="Recorded answer" rows={3} {...bind("recordedOutput")} hint="An answer your application already gave. Runs over recorded answers score this." />
-        <TextArea label="Metadata" rows={2} {...bind("metadata")} hint="A JSON object. Optional." />
-      </Form>
-    </Dialog>
+    <Form submit={itemId ? "Save item" : "Add item"} pending={pending} fields={errors} message={Object.keys(errors).length ? undefined : message} onCancel={onClose} action={submit}>
+      <TextArea label="Input" rows={4} {...bind("input")} hint="Text, or JSON. The fields of an object fill the prompt variables with the same names; text fills {{ input }}." required />
+      <TextArea label="Expected answer" rows={3} {...bind("expected")} hint="Text or JSON. Optional, but most evaluators compare with it." />
+      <TextArea label="Recorded answer" rows={3} {...bind("recordedOutput")} hint="An answer your application already gave. Runs over recorded answers score this." />
+      <TextArea label="Metadata" rows={2} {...bind("metadata")} hint="A JSON object. Optional." />
+    </Form>
   );
 }
 

@@ -21,3 +21,8 @@ export async function deleteDatasetAction(datasetId: string) {
 export async function deleteItemAction(datasetId: string, itemId: string) {
   return runAction("dataset-item-delete", async () => datasets.deleteItem(await requireUser(), datasetId, itemId));
 }
+
+/** The whole item, when its editor is opened. */
+export async function loadItemAction(datasetId: string, itemId: string) {
+  return runAction("dataset-item", async () => datasets.getItem(await requireUser(), datasetId, itemId));
+}

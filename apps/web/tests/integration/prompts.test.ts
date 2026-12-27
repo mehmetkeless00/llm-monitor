@@ -7,8 +7,7 @@ import { closeDb, db } from "@/server/db/client";
 import { apiKeys, promptVersions, spans, traces } from "@/server/db/schema";
 import { hashToken } from "@/server/lib/crypto";
 import {
-  archiveVersion, createPrompt, createVersion, getPrompt, getPromptBySlug, listPrompts, promptUsage, publishVersion, updateDraftVersion, updatePrompt,
-} from "@/server/services/prompts";
+  archiveVersion, createPrompt, createVersion, getPrompt, getPromptBySlug, listPrompts, promptUsage, publishVersion, updateDraftVersion, updatePrompt, versionMessages } from "@/server/services/prompts";
 import { addUser, createTenant } from "./helpers";
 
 afterAll(closeDb);
@@ -111,6 +110,7 @@ describe("access", () => {
       list: () => listPrompts(ctx, a.project.id),
       get: () => getPrompt(ctx, prompt.id),
       usage: () => promptUsage(ctx, prompt.id),
+      messages: () => versionMessages(ctx, prompt.id, [version.id]),
       create: () => createPrompt(ctx, a.project.id, { name: "x", messages: messages() }),
       update: () => updatePrompt(ctx, prompt.id, { name: "x" }),
       createVersion: () => createVersion(ctx, prompt.id, { messages: messages() }),
@@ -119,8 +119,11 @@ describe("access", () => {
       archive: () => archiveVersion(ctx, version.id),
     });
     for (const [name, call] of Object.entries(calls(b.ctx))) await expect(call(), name).rejects.toMatchObject({ code: "not_found" });
+    const own = await createPrompt(b.ctx, b.project.id, { name: "Own", messages: messages() });
+    expect((await versionMessages(b.ctx, own.prompt.id, [version.id])).size).toBe(0);
+    expect([...(await versionMessages(a.ctx, prompt.id, [version.id])).values()]).toEqual([messages()]);
     const asViewer = calls(viewer);
-    for (const name of ["list", "get", "usage"]) await expect(asViewer[name]!(), name).resolves.toBeTruthy();
+    for (const name of ["list", "get", "usage", "messages"]) await expect(asViewer[name]!(), name).resolves.toBeTruthy();
     for (const name of ["create", "update", "createVersion", "updateDraft", "publish", "archive"]) {
       await expect(asViewer[name]!(), name).rejects.toMatchObject({ code: "forbidden" });
     }

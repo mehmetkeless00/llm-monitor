@@ -7,6 +7,7 @@ import { runStatus, spanKind, type Json, type JsonObject } from "../db/schema";
 import type { CostSource, RunStatus, SpanKind } from "../domain/telemetry";
 import { cleanString } from "../domain/payload";
 import { AppError, notFound } from "../lib/errors";
+import { parseCost, reserveRead } from "../lib/read-budget";
 import { date, dateOrNull, likePattern, num, numOrNull, uuids } from "./sql";
 
 const optionalText = z.string().trim().max(200).optional().transform((value) => (value ? cleanString(value) : undefined));
@@ -252,7 +253,9 @@ export type TraceDetail = {
 };
 
 const MAX_SPANS = 1_000;
-const MAX_PAYLOAD_TOTAL = 4 * 1024 * 1024;
+/** Inputs and outputs sent with the trace. The page asks for the rest when a span is opened. */
+const MAX_PAYLOAD_TOTAL = 256 * 1024;
+const MAX_METADATA_TOTAL = 2 * 1024 * 1024;
 
 type SpanRow = {
   id: string;
@@ -273,22 +276,23 @@ type SpanRow = {
   cost_source: CostSource | null;
   error_type: string | null;
   error_message: string | null;
-  metadata: JsonObject;
+  /** JSON text, like `input` and `output`. */
+  metadata: string;
   prompt_version_id: string | null;
   prompt_id: string | null;
   prompt_name: string | null;
   prompt_version: number | null;
   payload: SpanDetail["payload"];
-  input: Json;
-  output: Json;
+  input: string | null;
+  output: string | null;
   redactions: number;
 };
 
 export async function getTrace(ctx: AuthContext, projectId: string, traceId: string): Promise<TraceDetail> {
   const project = await requireProject(ctx, projectId, "read");
   const [found, spans] = await Promise.all([
-    db().execute<TraceRow & { metadata: JsonObject; created_at: string; updated_at: string }>(sql`
-      select ${traceColumns}, t.metadata, t.created_at, t.updated_at, ${project.name}::text as project_name, e.name as environment
+    db().execute<TraceRow & { metadata: string; created_at: string; updated_at: string }>(sql`
+      select ${traceColumns}, t.metadata::text, t.created_at, t.updated_at, ${project.name}::text as project_name, e.name as environment
       from traces t join environments e on e.id = t.environment_id
       where t.project_id = ${project.id} and t.id = ${traceId}`),
     // Sizes are read without the content, so a large trace never loads more than the total allowed.
@@ -296,14 +300,14 @@ export async function getTrace(ctx: AuthContext, projectId: string, traceId: str
       with sized as (
         select s.*, y.span_id is not null as has_payload, coalesce(y.redactions, 0) as redactions,
           sum(coalesce(y.input_bytes, 0)::bigint + coalesce(y.output_bytes, 0)) over (order by s.started_at, s.id) <= ${MAX_PAYLOAD_TOTAL} as fits,
-          sum(octet_length(s.metadata::text)) over (order by s.started_at, s.id) <= ${MAX_PAYLOAD_TOTAL} as metadata_fits
+          sum(octet_length(s.metadata::text)) over (order by s.started_at, s.id) <= ${MAX_METADATA_TOTAL} as metadata_fits
         from spans s left join span_payloads y on y.project_id = s.project_id and y.span_id = s.id
         where s.project_id = ${project.id} and s.trace_id = ${traceId}
         order by s.started_at, s.id limit ${MAX_SPANS + 1})
       select s.id, s.parent_span_id, s.kind, s.name, s.status, s.provider, s.model, s.started_at, s.ended_at, s.latency_ms,
         s.ttft_ms, s.input_tokens, s.cached_input_tokens, s.output_tokens, s.cost_usd, s.cost_source, s.error_type,
-        s.error_message, case when s.metadata_fits then s.metadata else '{"_truncated": "Left out: this trace is too large."}'::jsonb end as metadata, v.id as prompt_version_id, p.id as prompt_id, p.name as prompt_name,
-        v.version as prompt_version, y.input, y.output, s.redactions,
+        s.error_message, case when s.metadata_fits then s.metadata::text else '{"_truncated": "Left out: this trace is too large."}' end as metadata, v.id as prompt_version_id, p.id as prompt_id, p.name as prompt_name,
+        v.version as prompt_version, y.input::text, y.output::text, s.redactions,
         case when not s.has_payload then 'none' when s.fits then 'stored' else 'omitted' end as payload
       from sized s
       left join span_payloads y on s.fits and y.project_id = s.project_id and y.span_id = s.id
@@ -313,12 +317,15 @@ export async function getTrace(ctx: AuthContext, projectId: string, traceId: str
   ]);
   const row = found.rows[0];
   if (!row) throw notFound("Trace");
+  await reserveRead(ctx.orgId, parseCost([row.metadata, ...spans.rows.flatMap((span) => [span.metadata, span.input, span.output])]));
   return {
-    trace: { ...toSummary(row), metadata: row.metadata, createdAt: date(row.created_at), updatedAt: date(row.updated_at) },
+    trace: { ...toSummary(row), metadata: JSON.parse(row.metadata), createdAt: date(row.created_at), updatedAt: date(row.updated_at) },
     spans: spans.rows.slice(0, MAX_SPANS).map(toSpan),
     spansTruncated: spans.rows.length > MAX_SPANS,
   };
 }
+
+const parsed = (text: string | null): Json => (text === null ? null : JSON.parse(text));
 
 const toSpan = (row: SpanRow): SpanDetail => ({
   id: row.id,
@@ -339,13 +346,13 @@ const toSpan = (row: SpanRow): SpanDetail => ({
   costSource: row.cost_source,
   errorType: row.error_type,
   errorMessage: row.error_message,
-  metadata: row.metadata,
+  metadata: JSON.parse(row.metadata),
   promptVersion: row.prompt_version_id
     ? { id: row.prompt_version_id, promptId: row.prompt_id!, promptName: row.prompt_name!, version: row.prompt_version! }
     : null,
   payload: row.payload,
-  input: row.input,
-  output: row.output,
+  input: parsed(row.input),
+  output: parsed(row.output),
   redactions: row.redactions,
 });
 
@@ -356,10 +363,12 @@ export async function getSpanPayload(
   spanId: string,
 ): Promise<{ input: Json; output: Json; redactions: number }> {
   const project = await requireProject(ctx, projectId, "read");
-  const { rows } = await db().execute<{ input: Json; output: Json; redactions: number }>(sql`
-    select input, output, redactions from span_payloads where project_id = ${project.id} and span_id = ${spanId}`);
-  if (!rows[0]) throw notFound("Payload");
-  return rows[0];
+  const { rows } = await db().execute<{ input: string | null; output: string | null; redactions: number }>(sql`
+    select input::text, output::text, redactions from span_payloads where project_id = ${project.id} and span_id = ${spanId}`);
+  const [row] = rows;
+  if (!row) throw notFound("Payload");
+  await reserveRead(ctx.orgId, parseCost([row.input, row.output]));
+  return { input: parsed(row.input), output: parsed(row.output), redactions: row.redactions };
 }
 
 export type TraceFilterOptions = { models: string[]; providers: string[]; environments: string[]; tags: string[] };

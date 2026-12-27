@@ -1,4 +1,3 @@
-import { NextResponse } from "next/server";
 import { z } from "zod";
 import { route } from "@/server/lib/http";
 import { getDatasetForKey } from "@/server/services/datasets";
@@ -13,12 +12,6 @@ export const GET = route<{ params: Promise<{ id: string }> }>("datasets.get", as
   const key = await authenticateRequest(request);
   const page = query.parse(Object.fromEntries(new URL(request.url).searchParams));
   const { dataset, items, total } = await getDatasetForKey(key, (await params).id, page);
-  return NextResponse.json({
-    id: dataset.id,
-    name: dataset.name,
-    description: dataset.description,
-    total,
-    ...page,
-    items: items.map(({ id, input, expected, metadata }) => ({ id, input, expected, metadata })),
-  });
+  const rest = JSON.stringify({ id: dataset.id, name: dataset.name, description: dataset.description, total, ...page });
+  return new Response(`${rest.slice(0, -1)},"items":${items}}`, { headers: { "content-type": "application/json" } });
 });

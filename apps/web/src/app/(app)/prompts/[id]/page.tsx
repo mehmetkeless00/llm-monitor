@@ -16,7 +16,7 @@ import { requireUser } from "@/server/auth/current";
 import { diffLines } from "@/server/domain/diff";
 import { promptText } from "@/server/domain/prompt";
 import { getProject } from "@/server/services/projects";
-import { getPrompt, promptUsage, type PromptStatus } from "@/server/services/prompts";
+import { getPrompt, promptUsage, type PromptStatus, versionMessages } from "@/server/services/prompts";
 import { allowed, orNotFound } from "../../_lib/page";
 
 export const metadata: Metadata = { title: "Prompt" };
@@ -36,7 +36,9 @@ export default async function PromptPage({ params, searchParams }: { params: Pro
   const other = versions.find((version) => version.version === Number(one(query, "against")) && version !== current);
   // Always from the older to the newer one, whichever was opened first.
   const [older, newer] = other && (other.version < current.version ? [other, current] : [current, other]) || [];
-  const diff = older && newer ? diffLines(promptText(older.messages), promptText(newer.messages)) : null;
+  const texts = await orNotFound(versionMessages(user, id, other ? [current.id, other.id] : [current.id]));
+  const messages = (version: { id: string }) => texts.get(version.id) ?? [];
+  const diff = older && newer ? diffLines(promptText(messages(older)), promptText(messages(newer))) : null;
   const changed = diff?.filter((line) => line.kind !== "same") ?? [];
   const canWrite = allowed(user, "write");
 
@@ -91,7 +93,7 @@ export default async function PromptPage({ params, searchParams }: { params: Pro
               <DiffView lines={diff} label="Changed lines" />
             ) : (
               <>
-                <VersionPanel key={current.id} promptId={prompt.id} version={{ id: current.id, version: current.version, status: current.status, messages: current.messages, note: current.note }} published={published?.version ?? null} canWrite={canWrite} />
+                <VersionPanel key={current.id} promptId={prompt.id} version={{ id: current.id, version: current.version, status: current.status, messages: messages(current), note: current.note }} published={published?.version ?? null} canWrite={canWrite} />
                 <p className="mt-4 text-xs text-ink-2">
                   {current.variables.length ? (
                     <>

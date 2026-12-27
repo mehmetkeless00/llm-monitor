@@ -165,7 +165,7 @@ export async function repriceUnpriced(ctx: AuthContext, projectId?: string): Pro
       const batch = await db().transaction(async (tx) => {
         // Same lock, same order as ingestion.
         const locked = await tx.execute<TraceRow>(sql`
-          select id, name, status, user_id, session_id, tags, metadata, started_at, ended_at from traces
+          select id, name, status, user_id, session_id, tags, started_at, ended_at from traces
           where project_id = ${project} and id > ${after} and unpriced_count > 0
           order by id limit ${REPRICE_BATCH} for update`);
         if (!locked.rows.length) return null;

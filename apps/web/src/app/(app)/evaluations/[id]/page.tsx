@@ -8,11 +8,11 @@ import { buttonStyles } from "@/components/ui/button";
 import { Facts } from "@/components/ui/definition";
 import { LinkTabs, OffsetPager } from "@/components/ui/nav-links";
 import { EmptyState, Panel } from "@/components/ui/panel";
-import { count, dateTime, duration, jsonText, MISSING, percent, plural, preview, score, usd } from "@/lib/format";
+import { count, dateTime, duration, MISSING, percent, plural, preview, score, usd } from "@/lib/format";
 import { one, withParams, type SearchParams } from "@/lib/range";
 import { requireUser } from "@/server/auth/current";
 import { EVALUATORS } from "@/server/domain/evaluators/metadata";
-import { getRun, type ResultFilter, type RunResult, type RunSummary } from "@/server/services/evaluations";
+import { getRun, MAX_SHOWN_CHARS, type ResultFilter, type RunResult, type RunSummary } from "@/server/services/evaluations";
 import { allowed, orNotFound } from "../../_lib/page";
 
 export const metadata: Metadata = { title: "Evaluation run" };
@@ -139,10 +139,11 @@ function Result({ result, open }: { result: RunResult; open: boolean }) {
         </summary>
         <div className="grid gap-4 border-t bg-canvas/50 px-4 py-4 lg:pl-17">
           <div className="grid gap-4 lg:grid-cols-3">
-            {block("Input", jsonText(result.input, 2))}
-            {block("Expected answer", result.expected === null ? null : jsonText(result.expected, 2))}
+            {block("Input", result.input)}
+            {block("Expected answer", result.expected)}
             {block("Answer", result.output)}
           </div>
+          {result.shortened && <p className="text-ink-2">Long texts are shortened here to {count(MAX_SHOWN_CHARS)} characters. They were scored in full.</p>}
           {result.edited && <p className="text-warn">This item was edited after it was scored. The input and expected answer above are the new ones.</p>}
           {result.error && <p className="text-warn">{result.error}</p>}
           {result.details.length > 0 && (

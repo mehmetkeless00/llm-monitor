@@ -8,4 +8,8 @@ export async function register() {
   const original = console.error;
   console.error = (...args: unknown[]) =>
     original(...args.map((arg) => (arg instanceof Error && arg.message.startsWith("Failed query") ? safeError(arg) : arg)));
+
+  // For `server/lib/read-budget.ts`, which the worker also contains, without Next.js.
+  const { after } = await import("next/server");
+  (globalThis as { llmMonitorAfter?: typeof after }).llmMonitorAfter = after;
 }

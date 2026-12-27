@@ -15,26 +15,10 @@ import { requireUser } from "@/server/auth/current";
 import { buildSpanTree } from "@/server/domain/span-tree";
 import { listDatasets } from "@/server/services/datasets";
 import { getProject } from "@/server/services/projects";
-import { getTrace, type SpanDetail } from "@/server/services/traces";
+import { getTrace } from "@/server/services/traces";
 import { allowed, orNotFound } from "../../../_lib/page";
 
 export const metadata: Metadata = { title: "Trace" };
-
-/** Characters of input and output sent with the page. The browser asks for the rest when a span is opened. */
-const INLINE_CONTENT = 200_000;
-
-function trimContent(spans: SpanDetail[], first: string): SpanDetail[] {
-  let left = INLINE_CONTENT;
-  const sizes = new Map(spans.map((span) => [span.id, span.payload === "stored" ? JSON.stringify([span.input, span.output]).length : 0]));
-  left -= sizes.get(first) ?? 0;
-  return spans.map((span) => {
-    if (span.id === first || span.payload !== "stored") return span;
-    const size = sizes.get(span.id)!;
-    if (size > left) return { ...span, payload: "omitted", input: null, output: null };
-    left -= size;
-    return span;
-  });
-}
 
 export default async function TracePage({ params, searchParams }: { params: Promise<{ projectId: string; traceId: string }>; searchParams: Promise<SearchParams> }) {
   const [{ projectId, traceId }, query, user] = await Promise.all([params, searchParams, requireUser()]);
@@ -114,7 +98,7 @@ export default async function TracePage({ params, searchParams }: { params: Prom
           projectId={projectId}
           rows={rows}
           totalMs={totalMs}
-          spans={trimContent(spans, initial.id)}
+          spans={spans}
           fallback={initial.id}
           note={spansTruncated ? `Showing the first ${count(spans.length)} of ${count(trace.spanCount)} spans.` : undefined}
           datasets={datasets.map(({ id, name }) => ({ id, name }))}

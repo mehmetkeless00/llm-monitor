@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { LLMMonitor, renderPrompt } from "@llm-monitor/sdk";
 import { expect, test } from "@playwright/test";
 import { createKey, createProject, figure, OWNER } from "./helpers";
@@ -114,4 +115,15 @@ test("a large file of one long line is imported without freezing the page", asyn
   await expect(dialog.getByText(/only its beginning is shown/)).toBeVisible();
   await dialog.getByRole("button", { name: "Import items" }).click();
   await expect(page.getByText("38 items imported")).toBeVisible();
+
+  // The list holds the start of each value only. The editor loads all of it.
+  await page.getByRole("button", { name: "Edit item 2", exact: true }).click();
+  await expect(dialog.getByLabel("Input")).toHaveValue(items[1]!.input);
+  await dialog.getByLabel("Input").fill('{"question": "short"}');
+  await dialog.getByRole("button", { name: "Save item" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("cell", { name: '{"question": "short"}' })).toBeVisible();
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("link", { name: "Export JSON" }).click()]);
+  const exported = JSON.parse(await readFile(await download.path(), "utf8")) as { items: { input: unknown }[] };
+  expect(exported.items.map(({ input }) => input)).toEqual(items.map(({ input }, i) => (i === 1 ? { question: "short" } : input)));
 });

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Json, JsonObject } from "../db/schema";
-import { cleanJson } from "./payload";
+import { cleanJson, separatorsIn } from "./payload";
 import { redactString } from "./redaction";
 import type { SpanKind } from "./telemetry";
 
@@ -120,8 +120,8 @@ const MAX_PARSED_VALUES = 400_000;
 /** Span attributes can only hold text in some SDKs, so structured content often arrives as a JSON string. */
 function parsed(value: Json | undefined, room: Room): Json | undefined {
   if (typeof value !== "string" || !/^\s*[[{]/.test(value)) return value;
-  let separators = 0;
-  for (let i = 0; i < value.length; i++) if (",[{".includes(value[i]!) && ++separators > room.values) return value;
+  const separators = separatorsIn(value, room.values);
+  if (separators > room.values) return value;
   room.values -= separators;
   try {
     // The text can hide any nesting, and every later step recurses.

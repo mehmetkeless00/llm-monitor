@@ -103,6 +103,16 @@ function fit(text: string, bytes: number): string {
 export const isObject = (value: Json | undefined): value is JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** An upper bound for the values in JSON text, because it also counts inside strings. Stops above `max`. */
+export function separatorsIn(text: string, max = Infinity): number {
+  let count = 0;
+  for (let i = 0; i < text.length && count <= max; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 0x2c || code === 0x7b || code === 0x5b) count++;
+  }
+  return count;
+}
+
 /** Stops counting at the limit, so the check itself stays cheap. */
 export function hasMoreValues(input: unknown, max: number): boolean {
   const left: unknown[] = [input];

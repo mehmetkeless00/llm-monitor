@@ -32,7 +32,7 @@ import { logger } from "../lib/logger";
 import { rateLimit } from "../lib/rate-limit";
 import { availableProviders, ProviderError, type Completion, type LlmProvider } from "../providers";
 import { recordAudit } from "./audit";
-import { itemColumns, MAX_DATASET_ITEMS, MAX_VALUE_CHARS, pageOf, type Dataset, type DatasetItem, type Page } from "./datasets";
+import { MAX_DATASET_ITEMS, MAX_VALUE_CHARS, pageOf, valueText, type Dataset, type Page } from "./datasets";
 import { ownedDataset, ownedPromptVersion, ownedRun } from "./owned";
 import { date, dateOrNull, isUuid, num, numOrNull, uuids } from "./sql";
 
@@ -136,9 +136,12 @@ export type RunSummary = {
 export type RunResult = {
   itemId: string;
   position: number;
-  input: Json;
-  expected: Json | null;
+  /** Text for display, at most `MAX_SHOWN_CHARS` each. Empty where texts were not asked for. */
+  input: string;
+  expected: string | null;
   output: string | null;
+  /** One of them is longer than shown. */
+  shortened: boolean;
   score: number | null;
   /** NULL while pending and when the item is errored. */
   passed: boolean | null;
@@ -150,6 +153,9 @@ export type RunResult = {
   /** The item was changed after it was scored: input and expected answer are the new ones. */
   edited: boolean;
 };
+
+/** Of each input and answer on the page of a run. */
+export const MAX_SHOWN_CHARS = 20_000;
 
 // --- Creating --------------------------------------------------------------------
 
@@ -293,8 +299,20 @@ export async function submitEvaluation(ctx: ApiKeyContext, input: unknown): Prom
   return { run: run!, results: await readResults(id, sql`true`, { limit: MAX_DATASET_ITEMS }, MAX_DATASET_ITEMS, false) };
 }
 
-const loadItems = (datasetId: string): Promise<DatasetItem[]> =>
-  db().select(itemColumns).from(datasetItems).where(eq(datasetItems.datasetId, datasetId)).orderBy(asc(datasetItems.position), asc(datasetItems.id));
+/** `input` and `expected` are JSON text. Parsed one item at a time, because a whole dataset of objects can be huge. */
+type StoredItem = { id: string; input: string; expected: string | null; recordedOutput: string | null };
+const loadItems = (datasetId: string): Promise<StoredItem[]> =>
+  db()
+    .select({
+      id: datasetItems.id,
+      input: sql<string>`${datasetItems.input}::text`,
+      expected: sql<string | null>`${datasetItems.expected}::text`,
+      recordedOutput: datasetItems.recordedOutput,
+    })
+    .from(datasetItems)
+    .where(eq(datasetItems.datasetId, datasetId))
+    .orderBy(asc(datasetItems.position), asc(datasetItems.id));
+const valuesOf = ({ input, expected }: StoredItem): { input: Json; expected: Json | null } => ({ input: JSON.parse(input), expected: expected === null ? null : JSON.parse(expected) });
 
 function checkItems({ outputs }: Plan, items: { id: string }[]): void {
   if (!items.length) throw new AppError("conflict", "The dataset is empty. Add items first.");
@@ -344,7 +362,7 @@ function prepareScorer({ evaluators, passThreshold }: Plan, deps: Parameters<typ
   }
 }
 
-async function scoreItems(plan: Plan, items: DatasetItem[], clock: Clock): Promise<Outcome[]> {
+async function scoreItems(plan: Plan, items: StoredItem[], clock: Clock): Promise<Outcome[]> {
   let slice = performance.now();
   /** Lets others work. Only the time of this run is counted, not theirs. */
   const pause = async () => {
@@ -363,7 +381,7 @@ async function scoreItems(plan: Plan, items: DatasetItem[], clock: Clock): Promi
       if (performance.now() - slice > SCORING_SLICE_MS) await pause();
       const output = plan.target.source === "submitted" ? plan.outputs.get(item.id) : item.recordedOutput;
       if (!output) outcomes.push(errored(item.id, missingAnswer(plan.target.source)));
-      else outcomes.push({ itemId: item.id, output: stored(output, plan.redact), ...masked(await score({ input: item.input, expected: item.expected, output }), plan.redact) });
+      else outcomes.push({ itemId: item.id, output: stored(output, plan.redact), ...masked(await score({ ...valuesOf(item), output }), plan.redact) });
     }
     return outcomes;
   } finally {
@@ -551,11 +569,12 @@ async function work(runId: string): Promise<void> {
       },
     }));
 
-    const process = async (item: DatasetItem): Promise<Outcome> => {
+    const process = async (item: StoredItem): Promise<Outcome> => {
+      const values = valuesOf(item);
       let output: string;
       let latencyMs: number | null = null;
       if (source === "provider") {
-        const variables = isObject(item.input) ? item.input : { input: item.input };
+        const variables = isObject(values.input) ? values.input : { input: values.input };
         const { messages, missing } = renderPrompt(prompt, variables);
         if (missing.length) return errored(item.id, `The input of this case has no value for: ${missing.slice(0, 10).join(", ")}.`);
         try {
@@ -570,7 +589,7 @@ async function work(runId: string): Promise<void> {
         output = (source === "submitted" ? previous.get(item.id)?.output : item.recordedOutput) ?? "";
         if (!output) return errored(item.id, missingAnswer(source));
       }
-      const result = masked(await score({ input: item.input, expected: item.expected, output }), redact);
+      const result = masked(await score({ ...values, output }), redact);
       return { itemId: item.id, output: stored(output, redact), latencyMs, ...result };
     };
 
@@ -682,11 +701,12 @@ export async function deleteRun(ctx: AuthContext, runId: string): Promise<void> 
   });
 }
 
-/** `r` is the run, `e` a result. */
-async function readRuns(where: SQL, page: Page = {}): Promise<RunSummary[]> {
-  const { limit, offset } = pageOf(page);
+/** `r` is the run, `e` a result. In lists the evaluators come without their settings, which can be large. */
+async function readRuns(where: SQL, page?: Page): Promise<RunSummary[]> {
+  const { limit, offset } = pageOf(page ?? {});
+  const evaluators = page ? sql`(select coalesce(jsonb_agg(x - 'params'), '[]') from jsonb_array_elements(r.evaluators) x)` : sql`r.evaluators`;
   const { rows } = await db().execute<RunRow>(sql`
-    select r.id, r.project_id, r.dataset_id, d.name as dataset_name, r.name, r.status, r.target, r.provider, r.model, r.evaluators,
+    select r.id, r.project_id, r.dataset_id, d.name as dataset_name, r.name, r.status, r.target, r.provider, r.model, ${evaluators} as evaluators,
       r.pass_threshold::float8 as pass_threshold, r.total_items, r.passed_items, r.errored_items, r.avg_score::float8 as avg_score,
       r.error, r.created_at, r.started_at, r.completed_at, p.id as prompt_id, p.name as prompt_name, v.version as prompt_version, t.*
     from eval_runs r
@@ -771,19 +791,24 @@ type RunRow = {
   without_cost: string;
 };
 
+const start = (value: SQL) => valueText(value, MAX_SHOWN_CHARS + 1, sql`jsonb_pretty(${value})`);
+const shown = sql`${start(sql`i.input`)} as input, ${start(sql`i.expected`)} as expected, left(e.output, ${MAX_SHOWN_CHARS + 1}::int) as output`;
+const cut = (text: string | null) => (text === null ? null : text.slice(0, MAX_SHOWN_CHARS));
+
 /** Without `texts`, inputs and answers stay out: together they can be large. */
 async function readResults(runId: string, filter: SQL, page: Page, max?: number, texts = true): Promise<RunResult[]> {
   const { limit, offset } = pageOf(page, max);
   const { rows } = await db().execute<ResultRow>(sql`
-    select e.item_id, i.position, ${texts ? sql`i.input, i.expected, e.output` : sql`null as input, null as expected, null as output`}, e.score::float8 as score, e.passed, e.error, e.details, e.latency_ms, e.cost_usd, coalesce(i.edited_at > e.created_at, false) as edited
+    select e.item_id, i.position, ${texts ? shown : sql`null as input, null as expected, null as output`}, e.score::float8 as score, e.passed, e.error, e.details, e.latency_ms, e.cost_usd, coalesce(i.edited_at > e.created_at, false) as edited
     from eval_results e join dataset_items i on i.id = e.item_id
     where e.run_id = ${runId} and ${filter} order by i.position, i.id limit ${limit} offset ${offset}`);
   return rows.map((row) => ({
     itemId: row.item_id,
     position: row.position,
-    input: row.input,
-    expected: row.expected,
-    output: row.output,
+    input: cut(row.input) ?? "",
+    expected: cut(row.expected),
+    output: cut(row.output),
+    shortened: [row.input, row.expected, row.output].some((text) => text !== null && text.length > MAX_SHOWN_CHARS),
     score: rounded(row.score),
     passed: row.passed,
     status: statusOf(row),
@@ -799,8 +824,8 @@ type ResultRow = {
   edited: boolean;
   item_id: string;
   position: number;
-  input: Json;
-  expected: Json | null;
+  input: string | null;
+  expected: string | null;
   output: string | null;
   score: number | null;
   passed: boolean | null;
@@ -849,7 +874,7 @@ export async function compareRuns(ctx: AuthContext, runIds: string[]): Promise<R
   if (owned.some(({ status }) => status !== "completed")) throw new AppError("conflict", "Only completed runs can be compared.");
 
   const [runs, rows] = await Promise.all([
-    readRuns(sql`r.id = any(${uuids(ids)})`),
+    readRuns(sql`r.id = any(${uuids(ids)})`, {}),
     db()
       .select({
         runId: evalResults.runId,

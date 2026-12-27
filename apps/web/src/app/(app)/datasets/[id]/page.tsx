@@ -110,7 +110,7 @@ export default async function DatasetPage({ params, searchParams }: { params: Pr
                     {canWrite && (
                       <Td>
                         <span className="flex justify-end gap-2">
-                          <ItemDialog datasetId={dataset.id} item={{ id: item.id, position: item.position, input: item.input, expected: item.expected, recordedOutput: item.recordedOutput, metadata: item.metadata }} />
+                          <ItemDialog datasetId={dataset.id} item={{ id: item.id, position: item.position }} />
                           <DeleteItem datasetId={dataset.id} item={{ id: item.id, position: item.position }} />
                         </span>
                       </Td>

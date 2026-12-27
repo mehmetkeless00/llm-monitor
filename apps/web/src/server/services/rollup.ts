@@ -1,9 +1,8 @@
 import "server-only";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import type { Executor } from "../db/client";
-import type { JsonObject } from "../db/schema";
 import { calculateCost, selectPrice, type Price } from "../domain/cost";
-import { deriveTrace, isPlaceholder, latency, type SpanState, type TraceState } from "../domain/telemetry";
+import { deriveTrace, isPlaceholder, latency, MAX_MERGED_METADATA_BYTES, type SpanState, type TraceState } from "../domain/telemetry";
 import { date, dateOrNull, num, texts } from "./sql";
 
 // Shared by ingestion and repricing: span costs and trace totals are written one way only.
@@ -60,7 +59,6 @@ export type TraceRow = {
   user_id: string | null;
   session_id: string | null;
   tags: string[];
-  metadata: JsonObject;
   started_at: string;
   ended_at: string | null;
 };
@@ -72,10 +70,16 @@ export const toTraceState = (row: TraceRow): TraceState => ({
   userId: row.user_id,
   sessionId: row.session_id,
   tags: row.tags,
-  metadata: row.metadata,
+  metadata: {},
   startedAt: date(row.started_at),
   endedAt: dateOrNull(row.ended_at),
 });
+
+/** New fields win. A change that would make the metadata too large is left out as a whole. */
+export const mergedMetadata = (stored: SQL, added: SQL) => sql`case
+  when ${added} = '{}'::jsonb then ${stored}
+  when octet_length((${stored} || ${added})::text) > ${MAX_MERGED_METADATA_BYTES}::int then ${stored}
+  else ${stored} || ${added} end`;
 
 type TotalsRow = {
   trace_id: string;
@@ -142,7 +146,7 @@ export async function saveTraces(tx: Executor, projectId: string, traces: TraceS
   });
   await tx.execute(sql`
     update traces t set name = r."name", status = r."status", user_id = r."userId", session_id = r."sessionId",
-      tags = array(select json_array_elements_text(r."tags")), metadata = r."metadata", started_at = r."startedAt",
+      tags = array(select json_array_elements_text(r."tags")), metadata = ${mergedMetadata(sql`t.metadata`, sql`r."metadata"`)}, started_at = r."startedAt",
       ended_at = r."endedAt", latency_ms = r."latencyMs", span_count = r."spanCount", model_call_count = r."modelCallCount",
       error_count = r."errorCount", unpriced_count = r."unpricedCount", input_tokens = r."inputTokens",
       output_tokens = r."outputTokens", cost_usd = r."costUsd", updated_at = now()

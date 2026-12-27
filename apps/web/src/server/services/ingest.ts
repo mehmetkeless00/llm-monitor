@@ -3,7 +3,7 @@ import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { ApiKeyContext } from "../auth/context";
 import { db, type Executor } from "../db/client";
-import { apiKeys, organizations, projects, type Json, type JsonObject } from "../db/schema";
+import { apiKeys, organizations, projects, type Json } from "../db/schema";
 import {
   eventSchema,
   MAX_EVENTS,
@@ -25,7 +25,7 @@ import { env } from "../lib/env";
 import { AppError } from "../lib/errors";
 import { issues as zodIssues } from "../lib/http";
 import { rateLimit } from "../lib/rate-limit";
-import { applyCosts, saveTraces, toTraceState, type TraceRow } from "./rollup";
+import { applyCosts, mergedMetadata, saveTraces, toTraceState, type TraceRow } from "./rollup";
 import { date, dateOrNull, texts, uuids } from "./sql";
 
 // --- API keys ------------------------------------------------------------------
@@ -270,7 +270,7 @@ async function lockTraces(tx: Executor, ctx: ApiKeyContext, ids: string[], recei
     select ${ctx.projectId}::uuid, id, ${ctx.environmentId}::uuid, id, ${receivedAt.toISOString()}::timestamptz
     from unnest(${texts(ids)}) as id order by id
     on conflict (project_id, id) do update set updated_at = now() where t.environment_id = excluded.environment_id
-    returning t.id, t.name, t.status, t.user_id, t.session_id, t.tags, t.metadata, t.started_at, t.ended_at, t.xmax = 0 as is_new`);
+    returning t.id, t.name, t.status, t.user_id, t.session_id, t.tags, t.started_at, t.ended_at, t.xmax = 0 as is_new`);
   if (rows.length !== ids.length) throw new Retry();
   return new Map(
     rows.map((row): [string, LockedTrace] => [row.id, { state: toTraceState(row), isNew: row.is_new }]),
@@ -298,7 +298,6 @@ type SpanRow = {
   price_id: string | null;
   error_type: string | null;
   error_message: string | null;
-  metadata: JsonObject;
   prompt_version_id: string | null;
 };
 
@@ -323,7 +322,7 @@ const toSpan = (row: SpanRow): SpanState => ({
   priceId: row.price_id,
   errorType: row.error_type,
   errorMessage: row.error_message,
-  metadata: row.metadata,
+  metadata: {},
   promptVersionId: row.prompt_version_id,
 });
 
@@ -340,7 +339,7 @@ async function mergeSpans(tx: Executor, ctx: ApiKeyContext, fresh: Valid[], rece
   const { rows } = await tx.execute<SpanRow>(sql`
     select id, trace_id, parent_span_id, kind, name, status, provider, model, started_at, ended_at, latency_ms, ttft_ms,
       input_tokens, cached_input_tokens, output_tokens, cost_usd, cost_source, price_id, error_type, error_message,
-      metadata, prompt_version_id
+      prompt_version_id
     from spans where project_id = ${ctx.projectId} and id = any(${texts(ids)})`);
   const before = new Map<string, string>();
   for (const row of rows) {
@@ -384,7 +383,7 @@ async function saveSpans(tx: Executor, ctx: ApiKeyContext, spans: SpanState[]): 
       latency_ms = excluded.latency_ms, ttft_ms = excluded.ttft_ms, input_tokens = excluded.input_tokens,
       cached_input_tokens = excluded.cached_input_tokens, output_tokens = excluded.output_tokens, cost_usd = excluded.cost_usd,
       cost_source = excluded.cost_source, price_id = excluded.price_id, error_type = excluded.error_type,
-      error_message = excluded.error_message, metadata = excluded.metadata, prompt_version_id = excluded.prompt_version_id,
+      error_message = excluded.error_message, metadata = ${mergedMetadata(sql`s.metadata`, sql`excluded.metadata`)}, prompt_version_id = excluded.prompt_version_id,
       updated_at = now()
     where s.trace_id = excluded.trace_id`);
   // Another batch created one of these ids under a different trace a moment ago.
