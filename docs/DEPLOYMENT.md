@@ -1,6 +1,6 @@
 # Deployment
 
-> The image, the compose stack and the HTTPS setup were built and run on 2026-12-27 on an ARM machine with `DOMAIN=localhost`; see the [test report](TEST_REPORT.md#docker-and-https). The CI workflow has not run yet.
+> The image, the compose stack and the HTTPS setup were built and run on 2026-12-27 on an ARM machine with `DOMAIN=localhost`; see the [test report](TEST_REPORT.md#docker-and-https). The CI workflow builds and starts the image on x86 as well.
 
 ## Checklist
 

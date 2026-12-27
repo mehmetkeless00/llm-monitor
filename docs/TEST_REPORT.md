@@ -1,6 +1,6 @@
 # Test report
 
-Version 0.1.0, 2026-12-27. Everything under "Results" was run on one machine, and the tests also on [Linux](#linux) (Apple silicon, 8 GB RAM, macOS, Node.js 22, PostgreSQL 16). What was not run is listed at the end.
+Version 0.1.0, 2026-12-27. Everything under "Results" was run on one machine (Apple silicon, 8 GB RAM, macOS, Node.js 22, PostgreSQL 16), and the tests also on [Linux](#linux). What was not run is listed at the end.
 
 ## Results
 
