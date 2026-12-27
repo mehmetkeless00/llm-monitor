@@ -140,7 +140,7 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
                 <Th>Model</Th>
                 <Th>Provider</Th>
                 <Th numeric>Unpriced calls</Th>
-                <Th numeric>Of all calls</Th>
+                <Th numeric>Share of its calls</Th>
               </tr>
             </thead>
             <tbody>
@@ -212,7 +212,7 @@ function Budgets({ rows, method, from, to, canManage }: { rows: BudgetStatus[]; 
     <Panel
       className="mt-4"
       title="Budgets this month"
-      description={`${date(from)} to ${date(new Date(to.getTime() - 1))}, whatever dates are selected above. Projection: ${method.charAt(0).toLowerCase()}${method.slice(1)}`}
+      description={`${date(from)} to ${date(new Date(to.getTime() - 1))}, whatever dates are selected above. The projection is ${method.charAt(0).toLowerCase()}${method.slice(1)}`}
       bodyClassName="px-0 pb-0 pt-2"
     >
       <Table label="Budgets this month">
