@@ -35,7 +35,6 @@ export default defineConfig({
       AUTH_SECRET: "e2e-secret-e2e-secret-e2e-secret-e2e-secret",
       APP_URL: `http://localhost:${port}`,
       PORT: String(port),
-      LISTEN_HOST: "localhost",
       DEMO_MODE: "true",
       SETUP_TOKEN,
       LOG_LEVEL: "warn",
