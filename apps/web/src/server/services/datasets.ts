@@ -16,6 +16,8 @@ export type DatasetItem = typeof datasetItems.$inferSelect;
 
 /** Also the most items one evaluation run can have. */
 export const MAX_DATASET_ITEMS = 1_000;
+/** All texts of a dataset together. A run holds them in memory. */
+export const MAX_DATASET_BYTES = 10_000_000;
 /** Characters of JSON text accepted by `importItems`. */
 export const MAX_IMPORT_CHARS = 4_000_000;
 /** Characters of one input, expected answer or recorded answer. */
@@ -183,14 +185,17 @@ export async function updateItem(ctx: AuthContext, datasetId: string, itemId: st
   const { id } = await ownedDataset(ctx, datasetId, "write");
   const data = datasetItemSchema.parse(input);
   if (!isUuid(itemId)) throw notFound("Item");
-  const [row] = await db()
-    .update(datasetItems)
-    .set({ ...data, editedAt: sql`now()` })
-    .where(and(eq(datasetItems.id, itemId), eq(datasetItems.datasetId, id)))
-    .returning(itemColumns);
-  if (!row) throw notFound("Item");
-  await touch(db(), id);
-  return row;
+  return db().transaction(async (tx) => {
+    await touch(tx, id);
+    const [row] = await tx
+      .update(datasetItems)
+      .set({ ...data, editedAt: sql`now()` })
+      .where(and(eq(datasetItems.id, itemId), eq(datasetItems.datasetId, id)))
+      .returning(itemColumns);
+    if (!row) throw notFound("Item");
+    await checkSize(tx, id);
+    return row;
+  });
 }
 
 /** Also deletes the item's results in earlier runs. The totals of those runs stay as they were. */
@@ -272,11 +277,23 @@ async function insertItems(datasetId: string, items: NewItem[]): Promise<Dataset
     if (num(count) + items.length > MAX_DATASET_ITEMS) {
       throw new AppError("conflict", `A dataset holds at most ${MAX_DATASET_ITEMS} items. This one has ${count}.`);
     }
-    return tx
+    const added = await tx
       .insert(datasetItems)
       .values(items.map((item, i) => ({ ...item, metadata: item.metadata as JsonObject, datasetId, position: last + i + 1 })))
       .returning(itemColumns);
+    await checkSize(tx, datasetId);
+    return added;
   });
+}
+
+/** After a change, in its transaction: a dataset that became too large takes the change back. */
+async function checkSize(tx: Executor, datasetId: string): Promise<void> {
+  const { rows } = await tx.execute<{ bytes: string }>(sql`
+    select coalesce(sum(octet_length(input::text) + coalesce(octet_length(expected::text), 0) + coalesce(octet_length(recorded_output), 0) + octet_length(metadata::text)), 0) as bytes
+    from dataset_items where dataset_id = ${datasetId}`);
+  if (num(rows[0]!.bytes) > MAX_DATASET_BYTES) {
+    throw new AppError("conflict", `A dataset holds at most ${MAX_DATASET_BYTES / 1_000_000} MB of text. Split it, or use shorter items.`);
+  }
 }
 
 async function touch(tx: Executor, datasetId: string): Promise<void> {

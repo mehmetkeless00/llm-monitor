@@ -1,5 +1,6 @@
 import { currentUser } from "@/server/auth/current";
 import { AppError } from "@/server/lib/errors";
+import { rateLimit } from "@/server/lib/rate-limit";
 import { getDataset, MAX_DATASET_ITEMS } from "@/server/services/datasets";
 
 const PAGE = 200;
@@ -9,6 +10,8 @@ export async function GET(_: Request, { params }: { params: Promise<{ id: string
   const user = await currentUser();
   if (!user) return new Response("Sign in first.", { status: 401 });
   try {
+    // A whole dataset in memory each time.
+    await rateLimit(`dataset-export:${user.userId}`, 20, 60);
     const { id } = await params;
     const first = await getDataset(user, id, { limit: PAGE });
     const items = [...first.items];

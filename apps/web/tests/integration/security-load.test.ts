@@ -7,7 +7,7 @@ import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { login } from "@/server/auth/accounts";
 import { closeDb, db } from "@/server/db/client";
-import { createDataset, importItems } from "@/server/services/datasets";
+import { createDataset, getDataset, importItems, updateItem } from "@/server/services/datasets";
 import { createRun, submitEvaluation } from "@/server/services/evaluations";
 import { ingest } from "@/server/services/ingest";
 import { createTenant } from "./helpers";
@@ -145,6 +145,20 @@ describe("one request cannot stop the server", () => {
     await expect(createRun(t.ctx, { datasetId: set.id, target: { source: "submitted" }, evaluators: [{ type: "length", params: { min: 1 } }], outputs })).rejects.toMatchObject({ code: "invalid_request" });
   });
 
+  it("second audit: a dataset cannot grow without a limit", async () => {
+    const { id } = await createDataset(t.ctx, t.project.id, { name: randomUUID() });
+    const big = "x".repeat(95_000);
+    const part = (n: number) => JSON.stringify(Array.from({ length: n }, () => ({ input: big })));
+    await importItems(t.ctx, id, part(40));
+    await importItems(t.ctx, id, part(40));
+    await expect(importItems(t.ctx, id, part(40))).rejects.toMatchObject({ code: "conflict" });
+    // The refused import left nothing behind, and there is room for less.
+    await importItems(t.ctx, id, part(25));
+    const { items, total } = await getDataset(t.ctx, id, { limit: 1 });
+    expect(total).toBe(105);
+    await expect(updateItem(t.ctx, id, items[0]!.id, { input: big, expected: big })).rejects.toMatchObject({ code: "conflict" });
+  });
+
   it("second audit: workspaces take turns", async () => {
     const [busy, other] = [await createTenant(), await createTenant()];
     const prepare = async (tenant: Tenant, item: object) => {
@@ -160,7 +174,7 @@ describe("one request cannot stop the server", () => {
     const flood = Array.from({ length: 8 }, () => start(busy, slow, { type: "contains", params: {} }, "slow"));
     await new Promise((resolve) => setTimeout(resolve, 100));
     await start(other, quick, { type: "length", params: { min: 1 } }, "quick");
-    expect(finished.filter((name) => name === "slow").length).toBeLessThan(5);
+    expect(finished.filter((name) => name === "slow").length).toBeLessThan(4);
     await Promise.all(flood);
   });
 

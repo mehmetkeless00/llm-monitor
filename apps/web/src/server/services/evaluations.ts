@@ -163,18 +163,23 @@ type Plan = {
 };
 
 type Clock = { ms: number };
-/** Who waits, by workspace. The first workspace is next; after its turn it goes to the end. */
+/** Who waits, by workspace. The first workspace is next. */
 const line = new Map<string, (() => void)[]>();
 let working = false;
 
-function nextInLine(): void {
+function nextInLine(finished: string): void {
+  // To the end only now: whoever arrived during the turn goes first.
+  const more = line.get(finished);
+  if (more) {
+    line.delete(finished);
+    line.set(finished, more);
+  }
   const first = line.entries().next().value;
   working = first !== undefined;
   if (!first) return;
   const [orgId, waiting] = first;
   const start = waiting.shift()!;
-  line.delete(orgId);
-  if (waiting.length) line.set(orgId, waiting);
+  if (!waiting.length) line.delete(orgId);
   start();
 }
 
@@ -206,7 +211,7 @@ async function scoringTurn<T>(orgId: string, work: (clock: Clock) => T | Promise
     try {
       if (clock.ms >= 1) await rateLimit(key, Infinity, 60, Math.ceil(clock.ms));
     } finally {
-      nextInLine();
+      nextInLine(orgId);
     }
   }
 }
@@ -254,11 +259,10 @@ export async function createRun(ctx: AuthContext, input: CreateRunInput): Promis
     createdBy: ctx.userId,
     redact: project.redactionEnabled,
   };
-  const items = await loadItems(dataset.id);
   const queued = data.target.source === "provider" || usesModel(data.evaluators);
-  const id = queued ? await queueRun(plan, items) : await scoreNow(ctx.orgId, plan, items);
+  const { id, items } = queued ? await queueRun(plan) : await scoreNow(ctx.orgId, plan);
   // These can cost money, so it is on record who started them.
-  if (queued) await recordAudit(db(), ctx, "evaluation.queued", { type: "eval_run", id }, { name: plan.name, providers: [...new Set(wanted)], items: items.length });
+  if (queued) await recordAudit(db(), ctx, "evaluation.queued", { type: "eval_run", id }, { name: plan.name, providers: [...new Set(wanted)], items });
   return (await readRuns(sql`r.id = ${id}`))[0]!;
 }
 
@@ -278,7 +282,7 @@ export async function submitEvaluation(ctx: ApiKeyContext, input: unknown): Prom
   if (usesModel(data.evaluators)) throw new AppError("invalid_request", "The API accepts only evaluators that do not call a model.");
   const outputs = new Map(data.outputs.map(({ itemId, output }) => [itemId, output]));
   if (outputs.size !== data.outputs.length) throw new AppError("invalid_request", "An item appears more than once in the outputs.");
-  const id = await scoreNow(
+  const { id } = await scoreNow(
     ctx.orgId,
     {
       dataset,
@@ -290,16 +294,15 @@ export async function submitEvaluation(ctx: ApiKeyContext, input: unknown): Prom
       createdBy: null,
       redact: ctx.redactionEnabled,
     },
-    await loadItems(dataset.id),
   );
   const [run] = await readRuns(sql`r.id = ${id}`);
-  return { run: run!, results: await readResults(id, sql`true`, { limit: 1_000 }, 1_000) };
+  return { run: run!, results: await readResults(id, sql`true`, { limit: MAX_DATASET_ITEMS }, MAX_DATASET_ITEMS, false) };
 }
 
 const loadItems = (datasetId: string): Promise<DatasetItem[]> =>
   db().select(itemColumns).from(datasetItems).where(eq(datasetItems.datasetId, datasetId)).orderBy(asc(datasetItems.position), asc(datasetItems.id));
 
-function checkItems({ outputs }: Plan, items: DatasetItem[]): void {
+function checkItems({ outputs }: Plan, items: { id: string }[]): void {
   if (!items.length) throw new AppError("conflict", "The dataset is empty. Add items first.");
   const known = new Set(items.map(({ id }) => id));
   const strangers = [...outputs.keys()].filter((id) => !known.has(id)).length;
@@ -375,14 +378,18 @@ async function scoreItems(plan: Plan, items: DatasetItem[], clock: Clock): Promi
 }
 
 /** Scores in memory and stores run and results together, so a crash leaves nothing half done. */
-async function scoreNow(orgId: string, plan: Plan, items: DatasetItem[]): Promise<string> {
-  checkItems(plan, items);
+async function scoreNow(orgId: string, plan: Plan): Promise<{ id: string; items: number }> {
   const startedAt = new Date();
-  const outcomes = await scoringTurn(orgId, (clock) => scoreItems(plan, items, clock));
+  // Loaded only when it is this run's turn, so that waiting runs do not each hold a dataset in memory.
+  const outcomes = await scoringTurn(orgId, async (clock) => {
+    const items = await loadItems(plan.dataset.id);
+    checkItems(plan, items);
+    return scoreItems(plan, items, clock);
+  });
   return db().transaction(async (tx) => {
     const [run] = await tx
       .insert(evalRuns)
-      .values({ ...runValues(plan, items.length), status: "running", startedAt })
+      .values({ ...runValues(plan, outcomes.length), status: "running", startedAt })
       .returning({ id: evalRuns.id });
     // An item deleted since it was read is left out, as if it had been deleted before.
     const present = new Set(
@@ -391,11 +398,12 @@ async function scoreNow(orgId: string, plan: Plan, items: DatasetItem[]): Promis
     const rows = outcomes.filter(({ itemId }) => present.has(itemId)).map((outcome) => ({ ...outcome, runId: run!.id }));
     if (rows.length) await tx.insert(evalResults).values(rows);
     await finish(tx, run!.id, "completed", null);
-    return run!.id;
+    return { id: run!.id, items: outcomes.length };
   });
 }
 
-async function queueRun(plan: Plan, items: DatasetItem[]): Promise<string> {
+async function queueRun(plan: Plan): Promise<{ id: string; items: number }> {
+  const items = await db().select({ id: datasetItems.id }).from(datasetItems).where(eq(datasetItems.datasetId, plan.dataset.id));
   checkItems(plan, items);
   if (items.length > MAX_MODEL_RUN_ITEMS) {
     throw new AppError("conflict", `A run that calls a model can have at most ${MAX_MODEL_RUN_ITEMS} items. This dataset has ${items.length}.`);
@@ -405,7 +413,7 @@ async function queueRun(plan: Plan, items: DatasetItem[]): Promise<string> {
     // Submitted answers wait in their result rows; the worker fills in the scores.
     const rows = [...plan.outputs].filter(([, output]) => output).map(([itemId, output]) => ({ runId: run!.id, itemId, output: stored(output, plan.redact) }));
     if (rows.length) await tx.insert(evalResults).values(rows);
-    return run!.id;
+    return { id: run!.id, items: items.length };
   });
 }
 
@@ -769,10 +777,11 @@ type RunRow = {
   without_cost: string;
 };
 
-async function readResults(runId: string, filter: SQL, page: Page, max?: number): Promise<RunResult[]> {
+/** Without `texts`, inputs and answers stay out: together they can be large. */
+async function readResults(runId: string, filter: SQL, page: Page, max?: number, texts = true): Promise<RunResult[]> {
   const { limit, offset } = pageOf(page, max);
   const { rows } = await db().execute<ResultRow>(sql`
-    select e.item_id, i.position, i.input, i.expected, e.output, e.score::float8 as score, e.passed, e.error, e.details, e.latency_ms, e.cost_usd, coalesce(i.edited_at > e.created_at, false) as edited
+    select e.item_id, i.position, ${texts ? sql`i.input, i.expected, e.output` : sql`null as input, null as expected, null as output`}, e.score::float8 as score, e.passed, e.error, e.details, e.latency_ms, e.cost_usd, coalesce(i.edited_at > e.created_at, false) as edited
     from eval_results e join dataset_items i on i.id = e.item_id
     where e.run_id = ${runId} and ${filter} order by i.position, i.id limit ${limit} offset ${offset}`);
   return rows.map((row) => ({
