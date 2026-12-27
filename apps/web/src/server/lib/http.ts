@@ -1,6 +1,5 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { NextResponse } from "next/server";
 import { z } from "zod";
 import { AppError } from "./errors";
 import { logger } from "./logger";
@@ -36,13 +35,13 @@ function errorResponse(error: unknown, requestId: string, name: string): Respons
     error = new AppError("invalid_request", "The request is not valid.", { details: issues(error) });
   }
   if (error instanceof AppError) {
-    return NextResponse.json(
+    return Response.json(
       { error: { code: error.code, message: error.message, details: error.options.details, requestId } },
       { status: error.status, headers: error.options.headers },
     );
   }
   logger.error({ requestId, route: name, err: safeError(error) }, "unhandled error");
-  return NextResponse.json(
+  return Response.json(
     { error: { code: "internal", message: "Something went wrong on the server.", requestId } },
     { status: 500 },
   );

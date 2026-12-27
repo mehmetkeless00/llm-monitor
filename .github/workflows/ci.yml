@@ -1,0 +1,83 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NEXT_TELEMETRY_DISABLED: 1
+
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @llm-monitor/sdk build
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test:unit
+      - run: pnpm test:sdk
+      - run: pnpm audit --audit-level high --prod
+
+  python-sdk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix: { python: ["3.9", "3.13"] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ matrix.python }}" }
+      - run: python -m unittest discover -s tests
+        working-directory: packages/sdk-python
+
+  database:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_USER: llm_monitor, POSTGRES_PASSWORD: ci, POSTGRES_DB: llm_monitor_test }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U llm_monitor" --health-interval 5s --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgres://llm_monitor:ci@127.0.0.1:5432/llm_monitor_test
+      E2E_DATABASE_URL: postgres://llm_monitor:ci@127.0.0.1:5432/llm_monitor_e2e
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @llm-monitor/sdk build
+      - run: pnpm test:integration
+      - run: psql "$TEST_DATABASE_URL" -c "create database llm_monitor_e2e"
+      - run: pnpm --filter web build
+      - run: pnpm --filter web exec playwright install --with-deps chromium
+      - run: pnpm test:e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: playwright, path: apps/web/test-results, retention-days: 7 }
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the stack and check its health
+        env: { AUTH_SECRET: ci-only-secret-ci-only-secret-ci-only-secret, POSTGRES_PASSWORD: ci }
+        run: |
+          docker compose up --build --detach
+          for i in $(seq 60); do curl -fsS http://127.0.0.1:3100/api/v1/health && exit 0; sleep 2; done
+          docker compose logs; exit 1
