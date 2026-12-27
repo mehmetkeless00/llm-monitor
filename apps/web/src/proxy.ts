@@ -12,7 +12,7 @@ const refuse = (status: number, text: string) => new NextResponse(text, { status
 /**
  * Next.js turns the body of a Server Action into objects before our code runs, on any
  * path and also for strangers, and a few megabytes can become hundreds. So the size is
- * checked here, from the header, before anything is read.
+ * checked here, before anything is decoded.
  */
 async function refuseBody(request: NextRequest): Promise<NextResponse | null> {
   if (request.method === "GET" || request.method === "HEAD") return null;
@@ -21,9 +21,10 @@ async function refuseBody(request: NextRequest): Promise<NextResponse | null> {
   if (pathname.startsWith("/api/")) return NextResponse.json({ error: { code: "unsupported_media_type", message: "Send the body as application/json." } }, { status: 415, headers: { "cache-control": "no-store" } });
   if (/^\/_next\/|\.(ico|svg)$/.test(pathname)) return refuse(404, "Not found");
   const length = request.headers.get("content-length");
-  if (length === null || !/^\d+$/.test(length)) return refuse(411, "Send the length of the body.");
-  if (Number(length) <= MAX_ANONYMOUS_BYTES) return null;
-  if (Number(length) > MAX_ACTION_BYTES) return refuse(413, "The body is too large.");
+  const size = length === null ? await countBytes(request) : Number(length);
+  if (size <= MAX_ANONYMOUS_BYTES) return null;
+  // Also when the length is not a number.
+  if (!(size <= MAX_ACTION_BYTES)) return refuse(413, "The body is too large.");
   const token = request.cookies.get(sessionCookie())?.value;
   const user = token ? await readSession(token) : null;
   if (!user) return refuse(413, "The body is too large.");
@@ -33,6 +34,16 @@ async function refuseBody(request: NextRequest): Promise<NextResponse | null> {
   } catch {
     return refuse(429, "Too many large forms. Try again in a minute.");
   }
+}
+
+/**
+ * The size of a body without Content-Length. Next.js sends those to itself, when an action
+ * belongs to another page. It reads and keeps no more than `proxyClientMaxBodySize`.
+ */
+async function countBytes(request: NextRequest): Promise<number> {
+  let size = 0;
+  if (request.body) for await (const chunk of request.body as unknown as AsyncIterable<Uint8Array>) if ((size += chunk.byteLength) > MAX_ACTION_BYTES) break;
+  return size;
 }
 
 /** Security headers for pages. Next.js reads the nonce from the request's CSP header. */

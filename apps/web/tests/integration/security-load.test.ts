@@ -215,6 +215,46 @@ describe("one request cannot stop the server", () => {
     expect(order).toEqual([0, 1, 3, 2]);
   });
 
+  it("last audit: evaluation runs that wait have a budget of their own", async () => {
+    const lease = (owner: string) => Object.assign(new BodyLease(), { owner });
+    const start = async (owner: string, values: number) => {
+      const entry = lease(owner);
+      await entry.startWork(0, values);
+      entry.startRun();
+      return entry;
+    };
+    // 100,000 values are worth 12 MB. A share is 20 MB, but a single run may be larger.
+    const held = [await start("a", 300_000)];
+    await expect(start("a", 10)).rejects.toMatchObject({ code: "unavailable" });
+    for (const owner of ["b", "c", "d"]) held.push(await start(owner, 100_000));
+    await expect(start("e", 100_000)).rejects.toMatchObject({ code: "unavailable" });
+    // Other work does not wait for runs.
+    const ingest = lease("a");
+    await ingest.startWork(0, 700_000);
+    ingest.release();
+    // Text inside the body counts like the body.
+    held.pop()!.release();
+    const nested = lease("e");
+    await nested.startWork(0, 1);
+    expect(() => nested.startRun(`[${"1,".repeat(200_000)}1]`, 400_000)).toThrow(expect.objectContaining({ code: "unavailable" }));
+    nested.release();
+    for (const entry of held) entry.release();
+    (await start("e", 600_000)).release();
+  });
+
+  it("last audit: JSON text inside a form is charged before it is parsed", async () => {
+    const [form, second] = [new BodyLease(), new BodyLease()];
+    await form.startWork(100, 2);
+    await form.startNested(`[${"{},".repeat(500_000)}{}]`, 600_000);
+    let started = false;
+    const waiting = second.startWork(0, 400_000).then(() => (started = true));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(started).toBe(false);
+    form.release();
+    await waiting;
+    second.release();
+  });
+
   it("second audit: values are counted without being misled by strings", () => {
     const count = (text: string, max = 100) => countValues(Buffer.from(text), max);
     expect(count('{"a":"x,{[,\\\\\\",,","b":[1,2]}')).toBe(5);

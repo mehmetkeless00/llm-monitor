@@ -8,6 +8,14 @@ const MAX_BUFFERED = 128_000_000;
 const MAX_BUFFERED_PER_OWNER = 32_000_000;
 /** Estimated memory of the bodies that are being worked on. More than this waits. */
 const MAX_WORKING = 96_000_000;
+/**
+ * The same for evaluation runs. They can wait long for their turn, so they do not take
+ * from the budget above, and are refused instead of waiting when this one is used up.
+ */
+const MAX_RUNS = 80_000_000;
+const MAX_RUNS_PER_OWNER = 20_000_000;
+let runs = 0;
+const runsBy = new Map<string, number>();
 let buffered = 0;
 let working = 0;
 const bufferedBy = new Map<string, number>();
@@ -25,11 +33,12 @@ export class BodyLease {
   owner = "";
   #bytes = 0;
   #cost = 0;
+  #run = 0;
 
   /** For each piece that was read. */
   hold(bytes: number): void {
     const mine = (bufferedBy.get(this.owner) ?? 0) + bytes;
-    if (buffered + bytes > MAX_BUFFERED || mine > MAX_BUFFERED_PER_OWNER) {
+    if (buffered + bytes > MAX_BUFFERED || (mine > MAX_BUFFERED_PER_OWNER && mine > this.#bytes + bytes)) {
       throw new AppError("unavailable", "The server is busy. Try again in a moment.", { headers: { "retry-after": "2" } });
     }
     buffered += bytes;
@@ -45,7 +54,26 @@ export class BodyLease {
     this.#cost = cost;
   }
 
-  /** For work that goes on for long with a body known to be small in memory. */
+  /** When a field of the body holds JSON text of its own, which is about to be parsed. */
+  async startNested(text: string, maxValues: number): Promise<void> {
+    this.endWork();
+    await this.startWork(this.#bytes, countValues(Buffer.from(text), maxValues));
+  }
+
+  /** `nested` is JSON text in a field of the body, see `startNested`. */
+  startRun(nested = "", maxValues = 0): void {
+    const cost = this.#cost + costOf(0, nested ? countValues(Buffer.from(nested), maxValues) : 0);
+    this.endWork();
+    const mine = runsBy.get(this.owner) ?? 0;
+    // One run is always possible, also when it is larger than a share.
+    if ((runs && runs + cost > MAX_RUNS) || (mine && mine + cost > MAX_RUNS_PER_OWNER)) {
+      throw new AppError("unavailable", "Too many evaluations are running. Try again in a moment.", { headers: { "retry-after": "5" } });
+    }
+    runs += cost;
+    runsBy.set(this.owner, mine + cost);
+    this.#run = cost;
+  }
+
   endWork(): void {
     working -= this.#cost;
     this.#cost = 0;
@@ -59,12 +87,19 @@ export class BodyLease {
 
   release(): void {
     buffered -= this.#bytes;
-    const left = (bufferedBy.get(this.owner) ?? 0) - this.#bytes;
-    if (left > 0) bufferedBy.set(this.owner, left);
-    else bufferedBy.delete(this.owner);
+    runs -= this.#run;
+    giveBack(bufferedBy, this.owner, this.#bytes);
+    giveBack(runsBy, this.owner, this.#run);
     this.#bytes = 0;
+    this.#run = 0;
     this.endWork();
   }
+}
+
+function giveBack(from: Map<string, number>, owner: string, amount: number): void {
+  const left = (from.get(owner) ?? 0) - amount;
+  if (left > 0) from.set(owner, left);
+  else from.delete(owner);
 }
 
 /** Counts the values in JSON text without parsing it, and stops above `max`. Exact enough: separators and brackets outside strings. */

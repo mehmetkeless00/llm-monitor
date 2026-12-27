@@ -22,7 +22,7 @@ export const MAX_DATASET_BYTES = 10_000_000;
 /** Characters of JSON text accepted by `importItems`. */
 export const MAX_IMPORT_CHARS = 4_000_000;
 /** Objects, list entries and fields. Many tiny ones need far more memory than their text. */
-const MAX_IMPORT_VALUES = 200_000;
+export const MAX_IMPORT_VALUES = 200_000;
 /** Characters of one input, expected answer or recorded answer. */
 export const MAX_VALUE_CHARS = 100_000;
 

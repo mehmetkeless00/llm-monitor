@@ -58,6 +58,11 @@ it("refuses other sites and unknown forms", async () => {
   for (const origin of ["https://evil.test", "null", ""]) expect((await send("dataset-import", [datasetId, items(1)], { origin })).status).toBe(403);
   for (const name of ["nothing", "constructor", "__proto__"]) expect((await send(name, [])).status).toBe(404);
   expect((await send("dataset-import", {})).status).toBe(400);
+  for (const body of [[], [null], ["a"], [{ answers: 5 }]]) for (const name of ["evaluation-create", "dataset-import", "dataset-item-save", "prompt-create"]) {
+    expect(await send(name, body), name).toMatchObject({ status: 200, body: { ok: false } });
+  }
+  // The first of several proxies names the address that the browser used.
+  expect((await send("dataset-import", [datasetId, "["], { host: "app:3100", "x-forwarded-host": "app.test, inner" })).status).toBe(200);
 });
 
 it("limits size and number of values", async () => {

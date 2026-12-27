@@ -53,7 +53,8 @@ async function readAnswers(datasetId: string, text: string): Promise<Record<stri
   return Object.fromEntries(value.flatMap((answer, i) => (answer === null ? [] : [[ids[i]!, toText(answer)]])));
 }
 
-async function createRun({ answers, ...input }: NewRun) {
+async function createRun(form: NewRun) {
+  const { answers, ...input } = form ?? {};
   return runAction("evaluation-create", async () => {
     const user = await requireUser();
     const outputs = input.target?.source === "submitted" ? await readAnswers(String(input.datasetId), String(answers ?? "")) : undefined;

@@ -12,7 +12,7 @@ export const POST = route("evaluations.submit", async (request, _, lease) => {
   await rateLimit(`api:evaluate:${key.apiKeyId}`, 30, 60);
   const input = await readJson(request, lease, env().INGEST_MAX_BODY_BYTES, MAX_INPUT_VALUES);
   // The run may wait in line for its turn. Telemetry must not wait with it.
-  lease.endWork();
+  lease.startRun();
   const { run, results } = await submitEvaluation(key, input);
   return NextResponse.json(
     {
