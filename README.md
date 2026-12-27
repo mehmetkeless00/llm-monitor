@@ -2,6 +2,11 @@
 
 Open-source observability and evaluation for applications built on language models. Record every model call, see where time and money go, and measure whether answers are good. It runs on your own machine with PostgreSQL and nothing else.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
+  <img src="docs/images/overview.png" alt="Overview page: requests, error rate, latency percentiles, cost and tokens of the last seven days, with charts and a breakdown by model">
+</picture>
+
 > Early release (0.1). See [docs/FINAL_REPORT.md](docs/FINAL_REPORT.md) for what has been verified and what has not.
 
 ## What it does
@@ -15,6 +20,22 @@ Open-source observability and evaluation for applications built on language mode
 - **Alerts.** Error rate, P95 latency, cost and tokens, checked every minute by a worker, with history. Alerts are shown in the app; nothing is sent to email or webhooks.
 - **Projects and keys.** Environments, hashed API keys with rotation and expiry, four roles, an audit log, retention, redaction, and a switch to never store prompt text.
 - **SDKs** for [TypeScript](packages/sdk-ts) and [Python](packages/sdk-python) without runtime dependencies, plus OpenTelemetry traces over HTTP/JSON.
+
+## Screenshots
+
+All of them show the synthetic demo workspace. No figure comes from real use.
+
+**A trace of several agents**, with the timing of each step and the input and output of the selected one:
+
+![Trace page: a tree of nested spans with a timeline, and the details of one model call](docs/images/trace.png)
+
+**Cost analytics**, by day, provider, model and project:
+
+![Cost analytics page: estimated cost per day, tokens by type, and cost by provider, model and project](docs/images/analytics.png)
+
+**An evaluation run** that checks recorded answers against a JSON schema:
+
+![Evaluation page: 60 percent passed, three passed items, two failed and one that could not be scored](docs/images/evaluation.png)
 
 ## Try the demo
 

@@ -70,6 +70,12 @@ Run on 2026-12-27 in a virtual machine with 3 GB of memory (Colima, ARM), with `
 
 A fresh clone in an empty folder was also installed, built, linted and unit tested, with the package store of the same machine.
 
+## Linux
+
+The steps of the CI workflow were run in a Debian container (ARM, Node.js 22, PostgreSQL 16): lint, types, unit, integration, TypeScript SDK and all 24 end-to-end tests pass, the last with the Chromium of Debian. This found two tests that depended on the machine: one compared a rounded percentile exactly, one server listened on IPv6 only. Both are corrected; the app was not affected. Under heavy load from other work, 6 integration tests failed, 4 of them by running out of time or waiting too long; run alone they passed twice.
+
+The Python SDK was tested on 3.9 and 3.13, on macOS.
+
 ## Reviews
 
 | Review | By | Outcome |
@@ -82,7 +88,7 @@ The final audit found two defects that the tests had missed, because both appear
 
 ## Not run
 
-- **The CI workflow.** It has not run on GitHub yet.
+- **The CI workflow on GitHub.** Only its steps were run, on the machine above. Its image job was not repeated as written.
 - **The image on x86.** It was built on ARM only.
 - **A public certificate.** Caddy signed its own for `localhost`; getting one from a public authority needs a real domain. The nginx example was not run.
 - **OpenAI, Anthropic and Gemini.** The adapters are tested against a local fake server, never against the real services.

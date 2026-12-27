@@ -8,10 +8,9 @@ LLM Monitor 0.1.0, 2026-12-27.
 
 **Before a public deployment**, these conditions apply:
 
-1. Let the CI workflow run once. It has not run yet. The same checks pass locally, and the Docker image was built and run locally.
+1. Let the CI workflow run once. It has not run on GitHub yet. Its test steps pass locally on macOS and Linux, and the Docker image was built and run locally.
 2. Start the [HTTPS setup](DEPLOYMENT.md#docker-compose-with-https) with the real domain. It was tested with `localhost`, so no public certificate was requested.
 3. Have someone outside the project test its security. There were code audits with attack scripts, not a penetration test.
-4. Turn on "Private vulnerability reporting" on GitHub when the repository becomes public. [SECURITY.md](SECURITY.md) sends reporters there.
 
 ## Done
 

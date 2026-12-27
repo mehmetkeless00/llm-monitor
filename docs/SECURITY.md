@@ -8,8 +8,6 @@ Last checked against the code: 2026-12-27, version 0.1.0. The review was done by
 
 Report it privately on GitHub: [open a private report](https://github.com/mehmetkeless00/llm-monitor/security/advisories/new).
 
-> For the maintainer: this form works only while the repository is public and "Private vulnerability reporting" is on (Settings, Security). Turn it on when you make the repository public.
-
 Do not open a public issue for a vulnerability. Include the version or commit, the steps to reproduce it, and what an attacker gains. Never include real prompts, API keys or personal data.
 
 ## Reviews of 2026-12-27
